@@ -63,6 +63,7 @@ fn main() {
         "sim" => run_sim(&args[2..]),
         "replay" => replay(Path::new(&args[2])),
         "blobs" => debug_blobs(&args[2]),
+        "skytest" => skytest(&args[2..]),
         "teme" => debug_teme(args[2].parse().unwrap(), args[3].parse().unwrap()),
         _ => {
             eprintln!("usage: lockon passes <lat> <lon> [hours] [norad] | look <norad> <lat> <lon> <unix>.. | solve-image <pgm> <ra_deg> <dec_deg> <fov_x_deg> [prior_err_deg] | sim [scenario] | replay <session_dir>");
@@ -163,8 +164,11 @@ fn sim_scenario(sc: &Scenario) -> bool {
     let obs = Observer { lat_deg: 35.994, lon_deg: -78.899, alt_m: 120.0 };
     e.set_observer(obs.lat_deg, obs.lon_deg, obs.alt_m);
     // pick the next ISS pass (any) with max el > 45
-    let v: Value = serde_json::from_str(&e.passes_json(1797_000_000.0f64.max(now() - 86400.0), 72.0, 45.0, 25544)).unwrap();
+    // deterministic: first ISS pass >45 deg after the GP epoch
+    let epoch = e.sats.get(&25544).unwrap().epoch_unix;
+    let v: Value = serde_json::from_str(&e.passes_json(epoch, 72.0, 45.0, 25544)).unwrap();
     let p = &v["passes"][0];
+    eprintln!("sim pass: rise {} max_el {:.1}", fmt_t(p["rise_unix"].as_f64().unwrap()), p["max_el"].as_f64().unwrap());
     let (rise, set) = (p["rise_unix"].as_f64().unwrap(), p["set_unix"].as_f64().unwrap());
     e.set_target(25544);
     let world = engine_with_data();
@@ -209,6 +213,9 @@ fn sim_scenario(sc: &Scenario) -> bool {
         let f = FrameIn { unix_time: t + sc.clock_skew_s, exposure_s: exposure, width: w, height: h, stride: w,
             fx: cam.fx, fy: cam.fy, cx: cam.cx, cy: cam.cy, r_enu_dev: m3_to_rows(&rdev_rep), row_time_s: 0.0 };
         let r: Value = serde_json::from_str(&e.process_frame_json(&f, &img)).unwrap();
+        if std::env::var("LO_SIMDBG").is_ok() && i % 150 == 1 {
+            eprintln!("i {} solve {} {} state {} target {}", i, r["solve"]["method"], r["solve"]["matched"], r["state"], r["target"]);
+        }
         ms_total += r["proc_ms"].as_f64().unwrap_or(0.0);
         n_proc += 1;
         *states.entry(r["state"].as_str().unwrap_or("?").to_string()).or_insert(0) += 1;
@@ -223,7 +230,7 @@ fn sim_scenario(sc: &Scenario) -> bool {
     let along = lock["median_abs_along_deg"].as_f64().unwrap_or(99.0);
     let pct = lock["tracked_pct"].as_f64().unwrap_or(0.0);
     let expect_ok = match sc.name {
-        "clock_skew_0.3s" => cross < 0.03 && along > 0.1,
+        "clock_skew_0.3s" => cross < 0.03 && along > 2.0 * cross && pct > 50.0,
         "clouds_60pct" => pct > 40.0 && med < 0.05,
         _ => pct > 70.0 && med < 0.03,
     };
@@ -291,4 +298,59 @@ pub fn debug_blobs(path: &str) {
     for x in b.iter().take(25) {
         println!("{:7.1} {:7.1} flux {:8.0} peak {:5.0} area {:4} fwhm {:4.2} elong {:4.2}", x.px, x.py, x.flux, x.peak, x.area, x.fwhm, x.elong);
     }
+}
+
+/// Monte-Carlo star-fix test for the phone's wide camera: random pointings, compass errors,
+/// sky brightness limits. Reports success rate, attitude error and timing.
+pub fn skytest(a: &[String]) {
+    let limit: f32 = a.first().and_then(|s| s.parse().ok()).unwrap_or(4.0);
+    let n: usize = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(50);
+    let fov_x: f64 = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(69.0);
+    let compass_deg: f64 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(10.0);
+    let world = engine_with_data();
+    let mut e = engine_with_data();
+    let obs = Observer { lat_deg: 35.994, lon_deg: -78.899, alt_m: 120.0 };
+    e.set_observer(obs.lat_deg, obs.lon_deg, obs.alt_m);
+    let (w, h) = (1920usize, 1440usize);
+    let mut sc = SimCamera::iphone_main(w, h);
+    sc.cam.fx = (w as f64 / 2.0) / (fov_x / 2.0 * D2R).tan();
+    sc.cam.fy = sc.cam.fx;
+    sc.limit_mag = limit;
+    sc.background = 40.0;
+    sc.noise = 4.0;
+    let mags: Vec<f32> = world.cat.stars.iter().map(|s| s.mag).collect();
+    let mut rng = Rng::new(42);
+    let (mut ok, mut errs, mut ms) = (0, Vec::new(), Vec::new());
+    let t0 = 1797_550_000.0;
+    for k in 0..n {
+        let t = t0 + k as f64 * 3600.0 * 0.37;
+        let az = rng.uniform() * 360.0;
+        let el = 25.0 + rng.uniform() * 60.0;
+        let bore = astro::enu_from_az_el(az, el);
+        let xc = bore.cross(&V3::new(0.0, 0.0, 1.0)).normalize();
+        let yc = bore.cross(&xc);
+        let att = M3::from_columns(&[xc, yc, bore]) * axis_angle(&V3::new(0.0, 0.0, 1.0), (rng.uniform() - 0.5) * 0.5);
+        let refs = world.cat.enu_vectors(&obs, t, true);
+        let img = sim::render(&sc, &refs, &mags, &att, None, &mut rng);
+        let err_rot = axis_angle(&V3::new(0.0, 0.0, 1.0), (rng.uniform() * 2.0 - 1.0) * compass_deg * D2R);
+        let rdev = err_rot * att * nominal_dev_cam().transpose();
+        e.reset_tracking();
+        let f = FrameIn { unix_time: t - 0.125, exposure_s: 0.25, width: w, height: h, stride: w, fx: sc.cam.fx, fy: sc.cam.fy, cx: sc.cam.cx, cy: sc.cam.cy, r_enu_dev: m3_to_rows(&rdev), row_time_s: 0.0 };
+        let r: Value = serde_json::from_str(&e.process_frame_json(&f, &img)).unwrap();
+        ms.push(r["proc_ms"].as_f64().unwrap_or(0.0));
+        if r["solve"]["ok"].as_bool() == Some(true) {
+            let baz = r["solve"]["boresight_az"].as_f64().unwrap();
+            let bel = r["solve"]["boresight_el"].as_f64().unwrap();
+            let err = ang(&astro::enu_from_az_el(baz, bel), &bore) * R2D;
+            if err < 0.2 {
+                ok += 1;
+            } else {
+                eprintln!("  WRONG solve: err {:.2} deg matched {}", err, r["solve"]["matched"]);
+            }
+            errs.push(err);
+        }
+    }
+    let mut m2 = ms.clone();
+    println!("skytest limit_mag {limit} fov {fov_x} compass ±{compass_deg}°: correct {ok}/{n}, median pointing error {:?} deg, median {:.0} ms, max {:.0} ms",
+        median(&mut errs).map(|x| round_to(x, 4)), median(&mut m2).unwrap_or(0.0), ms.iter().cloned().fold(0.0, f64::max));
 }

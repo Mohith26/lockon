@@ -239,6 +239,9 @@ pub fn lost_in_space(blobs: &[Blob], cam: &Cam, refs: &[V3], mags: &[f32], prior
         .take(p.n_det)
         .collect();
     let nd = pat.len();
+    if std::env::var("LO_DEBUG").is_ok() {
+        eprintln!("LIS start: blobs {} pattern {} med_fwhm {:.2}", blobs.len(), nd, med_fw);
+    }
     if nd < 4 {
         return None;
     }
@@ -253,7 +256,11 @@ pub fn lost_in_space(blobs: &[Blob], cam: &Cam, refs: &[V3], mags: &[f32], prior
     if cat.len() < 4 {
         return None;
     }
-    let verify_cand = cone(refs, mags, &bore, cone_r, p.mag_limit, -5.0, 20000);
+    let n_verify = blobs.len().min(40);
+    // verification catalog depth: ~3 stars per verification blob per field area (brightest first),
+    // so chance coincidences stay rare no matter how deep the catalog goes
+    let n_ver_cat = ((3.0 * n_verify.max(10) as f64 * cone_area / fov_area) as usize).clamp(100, 20000);
+    let verify_cand = cone(refs, mags, &bore, cone_r, p.mag_limit, -5.0, n_ver_cat);
     let det: Vec<V3> = pat.iter().map(|&i| cam.ray(blobs[i].px, blobs[i].py)).collect();
     let max_sep = 2.0 * half_diag + 0.02;
     let scale = cam.pixel_scale_deg() * D2R;
@@ -276,7 +283,6 @@ pub fn lost_in_space(blobs: &[Blob], cam: &Cam, refs: &[V3], mags: &[f32], prior
     let min_sep = (8.0 * scale).max(0.3 * D2R);
     let vbase = p.verify_px * scale * 1.6;
     let vfrac = p.verify_frac * 1.6;
-    let n_verify = blobs.len().min(40);
 
     let mut best: Option<(usize, M3)> = None;
     let mut tri_count = 0usize;

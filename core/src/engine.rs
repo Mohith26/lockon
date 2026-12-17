@@ -551,18 +551,27 @@ impl Engine {
             return out;
         }
         self.stats.frames += 1;
+        if !star_att {
+            // Without a star fix the attitude is only compass-grade (degrees): don't guess a detection,
+            // a wrong pick would poison the lock. Show the prediction and wait for stars.
+            out["need_stars"] = json!(true);
+            self.misses += 1;
+            if self.state == LockState::Track && self.misses >= self.cfg.lost_after {
+                self.state = LockState::Lost;
+                self.offset = None;
+                self.hits = 0;
+            } else if self.state != LockState::Track && self.state != LockState::Lost {
+                self.state = LockState::Acquire;
+            }
+            return out;
+        }
         // expected position = prediction + running offset (in the along/cross basis)
+        let tracking = self.state == LockState::Track && self.offset.is_some();
         let mut exp_dir = pred_dir;
-        if let Some((a, c)) = self.offset {
+        if let (true, Some((a, c))) = (tracking, self.offset) {
             exp_dir = (pred_dir + m_hat * (a * D2R) + c_hat * (c * D2R)).normalize();
         }
-        let radius_deg = if !star_att {
-            self.cfg.compass_search_radius_deg
-        } else if self.state == LockState::Track && self.offset.is_some() {
-            self.cfg.track_radius_deg
-        } else {
-            self.cfg.search_radius_deg
-        };
+        let radius_deg = if tracking { self.cfg.track_radius_deg } else { self.cfg.search_radius_deg };
         out["search_radius_px"] = json!(r3(radius_deg / cam.pixel_scale_deg()));
         // candidate blobs: not matched to stars, not near any catalog star, near expected position
         let excl = self.cfg.star_exclusion_deg * D2R;
@@ -579,7 +588,7 @@ impl Engine {
             if dist > radius_deg * D2R {
                 continue;
             }
-            if star_att && star_cam.iter().any(|sd| ang(sd, &ray) < excl) {
+            if star_cam.iter().any(|sd| ang(sd, &ray) < excl) {
                 continue;
             }
             // prefer close and bright; streak alignment bonus
@@ -608,20 +617,22 @@ impl Engine {
                 out["resid_deg"] = json!(round_to(resid, 4));
                 out["along_deg"] = json!(round_to(along, 4));
                 out["cross_deg"] = json!(round_to(cross, 4));
-                out["attitude"] = json!(if star_att { "stars" } else { "compass" });
-                // update running offset & state
+                out["attitude"] = json!("stars");
+                // update running offset (bounded) & state
+                let lim = self.cfg.search_radius_deg * 0.6;
+                let (along_c, cross_c) = (along.clamp(-lim, lim), cross.clamp(-lim, lim));
                 self.offset = Some(match self.offset {
-                    Some((a0, c0)) => (0.6 * a0 + 0.4 * along, 0.6 * c0 + 0.4 * cross),
-                    None => (along, cross),
+                    Some((a0, c0)) => (0.6 * a0 + 0.4 * along_c, 0.6 * c0 + 0.4 * cross_c),
+                    None => (along_c, cross_c),
                 });
                 self.hits += 1;
                 self.misses = 0;
-                if self.hits >= 2 && star_att {
+                if self.hits >= 2 {
                     self.state = LockState::Track;
                 } else if self.state != LockState::Track {
                     self.state = LockState::Acquire;
                 }
-                if self.state == LockState::Track && star_att {
+                if self.state == LockState::Track {
                     self.stats.tracked += 1;
                     self.stats.resid.push(resid);
                     self.stats.cross.push(cross);
@@ -636,6 +647,7 @@ impl Engine {
                     if self.misses >= self.cfg.lost_after {
                         self.state = LockState::Lost;
                         self.hits = 0;
+                        self.offset = None;
                     }
                 } else {
                     self.hits = 0;
