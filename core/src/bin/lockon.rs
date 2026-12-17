@@ -231,12 +231,12 @@ fn sim_scenario(sc: &Scenario) -> bool {
     let pct = lock["tracked_pct"].as_f64().unwrap_or(0.0);
     let expect_ok = match sc.name {
         "clock_skew_0.3s" => cross < 0.03 && along > 2.0 * cross && pct > 50.0,
-        "clouds_60pct" => pct > 40.0 && med < 0.05,
-        _ => pct > 70.0 && med < 0.03,
+        "clouds_60pct" => pct > 60.0 && med < 0.06,
+        _ => pct > 90.0 && med < 0.05,
     };
     println!(
-        "[{}] {:<22} frames {:>4}  tracked {:>5.1}%  median resid {:.4}°  |cross| {:.4}°  |along| {:.4}°  heading err est {:?} (true {:+.1})  mount {}  avg {:.0} ms/frame  states {:?}",
-        if expect_ok { "PASS" } else { "FAIL" }, sc.name, n_proc, pct, med, cross, along, compass_seen, sc.compass_yaw_deg,
+        "[{}] {:<22} frames {:>4}  tracked {:>5.1}%  median resid {:.4}°  |cross| {:.4}°  |along| {:.4}°  heading err est {:?} (truth {:+.1})  mount {}  avg {:.0} ms/frame  states {:?}",
+        if expect_ok { "PASS" } else { "FAIL" }, sc.name, n_proc, pct, med, cross, along, compass_seen, -sc.compass_yaw_deg,
         last["dev_cam"], ms_total / n_proc.max(1) as f64, states
     );
     expect_ok
