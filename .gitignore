@@ -1,0 +1,7 @@
+startest/.venv/
+startest/src/
+.DS_Store
+ios/build/
+*.xcuserstate
+xcuserdata/
+DerivedData/
