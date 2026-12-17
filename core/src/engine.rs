@@ -8,6 +8,7 @@
 use crate::astro::{self, Observer};
 use crate::catalog::{star_name, Catalog};
 use crate::detect::{self, Blob, DetectParams};
+use crate::finder::{find_target, FindParams};
 use crate::mathx::*;
 use crate::orbit::{self, Sat};
 use crate::solve::{self, Cam, SolveParams};
@@ -573,36 +574,9 @@ impl Engine {
         }
         let radius_deg = if tracking { self.cfg.track_radius_deg } else { self.cfg.search_radius_deg };
         out["search_radius_px"] = json!(r3(radius_deg / cam.pixel_scale_deg()));
-        // candidate blobs: not matched to stars, not near any catalog star, near expected position
-        let excl = self.cfg.star_exclusion_deg * D2R;
-        let star_cam: Vec<V3> = refs.iter().zip(self.mags.iter()).take_while(|(_, m)| **m <= 6.5)
-            .filter_map(|(v, _)| { let d = att_t * v; if d.z > 0.3 { Some(d) } else { None } }).collect();
-        let mut best: Option<(usize, f64)> = None;
-        for (bi, b) in blobs.iter().enumerate() {
-            if matched.contains(&bi) {
-                continue;
-            }
-            let ray = cam.ray(b.px, b.py);
-            let o = att * ray;
-            let dist = ang(&o, &exp_dir);
-            if dist > radius_deg * D2R {
-                continue;
-            }
-            if star_cam.iter().any(|sd| ang(sd, &ray) < excl) {
-                continue;
-            }
-            // prefer close and bright; streak alignment bonus
-            let mut score = dist / (radius_deg * D2R) - 0.05 * (b.flux.max(1.0)).ln();
-            if b.elong > 1.6 {
-                let mpx = att_t * m_hat;
-                let th_m = mpx.y.atan2(mpx.x);
-                let dth = ((b.theta - th_m).sin()).abs();
-                score -= 0.3 * (1.0 - dth);
-            }
-            if best.map(|(_, s0)| score < s0).unwrap_or(true) {
-                best = Some((bi, score));
-            }
-        }
+        let stars_ref: Vec<V3> = refs.iter().zip(self.mags.iter()).take_while(|(_, m)| **m <= 6.5).map(|(v, _)| *v).collect();
+        let fp = FindParams { radius_deg, star_exclusion_deg: self.cfg.star_exclusion_deg };
+        let best = find_target(blobs, cam, att, &exp_dir, &m_hat, matched, &stars_ref, &fp).map(|bi| (bi, 0.0));
         match best {
             Some((bi, _)) => {
                 let b = &blobs[bi];
