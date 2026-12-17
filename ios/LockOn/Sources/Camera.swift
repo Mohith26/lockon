@@ -202,8 +202,14 @@ final class CameraController: NSObject, ObservableObject, AVCaptureVideoDataOutp
         do {
             try dev.lockForConfiguration()
             let fd = CMTime(seconds: frameDur, preferredTimescale: 1_000_000)
-            dev.activeVideoMaxFrameDuration = fd
-            dev.activeVideoMinFrameDuration = fd
+            // Keep min <= max at every step: widen first in the direction we're moving.
+            if fd > dev.activeVideoMaxFrameDuration {
+                dev.activeVideoMaxFrameDuration = fd
+                dev.activeVideoMinFrameDuration = fd
+            } else {
+                dev.activeVideoMinFrameDuration = fd
+                dev.activeVideoMaxFrameDuration = fd
+            }
             let expT = CMTime(seconds: min(exp, frameDur), preferredTimescale: 1_000_000)
             if dev.isExposureModeSupported(.custom) {
                 dev.setExposureModeCustom(duration: expT, iso: isoV, completionHandler: nil)

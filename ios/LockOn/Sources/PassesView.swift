@@ -24,6 +24,7 @@ struct PassesView: View {
     @State private var showSessions = false
     @State private var showHelp = false
     @State private var now = Date()
+    @State private var computedAt = Date.distantPast
 
     private let tick = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
     var theme: Theme { Theme(red: settings.redMode) }
@@ -103,11 +104,11 @@ struct PassesView: View {
             .sheet(isPresented: $showSearch) {
                 SatelliteSearchView { t in showSearch = false; tracking = t }
             }
-            .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(isPresented: $showSettings) { SettingsView().withStores(settings, location, gp) }
             .sheet(isPresented: $showSessions) { SessionsView() }
             .sheet(isPresented: $showHelp) { HelpView() }
-            .fullScreenCover(item: $tracking) { t in
-                TrackingView(target: t)
+            .fullScreenCover(item: $tracking, onDismiss: { recompute() }) { t in
+                TrackingView(target: t).withStores(settings, location, gp)
             }
         }
         .onAppear { recompute() }
@@ -115,7 +116,7 @@ struct PassesView: View {
         .onChange(of: location.lat) { _, _ in recompute() }
         .onReceive(tick) { d in
             now = d
-            if let last = passes.first?.rise_unix, last < d.timeIntervalSince1970 - 600 { recompute() }
+            if d.timeIntervalSince(computedAt) > 600 { recompute() }
             updateSun()
         }
     }
@@ -173,6 +174,7 @@ struct PassesView: View {
     }
 
     private func recompute() {
+        computedAt = Date()
         loading = true
         let start = Date().timeIntervalSince1970 - 600
         Task.detached(priority: .userInitiated) {
@@ -239,5 +241,12 @@ struct SatelliteSearchView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
             .onAppear { sats = CoreBridge.shared.satellites().sorted { ($0.name ?? "") < ($1.name ?? "") } }
         }
+    }
+}
+
+extension View {
+    /// Sheets and covers get the shared stores explicitly (don't rely on environment inheritance).
+    func withStores(_ s: AppSettings, _ l: LocationStore, _ g: GPStore) -> some View {
+        self.environmentObject(s).environmentObject(l).environmentObject(g)
     }
 }

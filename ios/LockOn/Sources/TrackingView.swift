@@ -98,6 +98,7 @@ struct TrackingView: View {
         .onReceive(clock) { now = $0 }
         .sheet(isPresented: $showControls) {
             ControlsSheet(model: model, camera: model.camera)
+                .withStores(settings, location, gp)
                 .presentationDetents([.medium, .large])
                 .presentationBackground(.ultraThinMaterial)
         }
