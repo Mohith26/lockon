@@ -53,7 +53,12 @@ pub fn std_mag(norad: u32, name: &str) -> Option<f64> {
 
 impl Sat {
     pub fn from_elements(e: &sgp4::Elements) -> Option<Sat> {
-        let constants = sgp4::Constants::from_elements(e).ok()?;
+        // WGS72 geopotential: NORAD/CelesTrak element sets are fit with WGS72 (Vallado 2006, Skyfield, CelesTrak).
+        // sgp4::Constants::from_elements uses WGS84, which put positions 10-110 m off the reference propagator.
+        let d2r = std::f64::consts::PI / 180.0;
+        let orbit0 = sgp4::Orbit::from_kozai_elements(&sgp4::WGS72, e.inclination * d2r, e.right_ascension * d2r, e.eccentricity,
+            e.argument_of_perigee * d2r, e.mean_anomaly * d2r, e.mean_motion * (std::f64::consts::PI / 720.0)).ok()?;
+        let constants = sgp4::Constants::new(sgp4::WGS72, sgp4::iau_epoch_to_sidereal_time, e.epoch(), e.drag_term, orbit0).ok()?;
         let dt = e.datetime.and_utc();
         let epoch_unix = dt.timestamp() as f64 + dt.timestamp_subsec_nanos() as f64 * 1e-9;
         let name = e.object_name.clone().unwrap_or_else(|| format!("NORAD {}", e.norad_id)).trim().to_string();
@@ -158,6 +163,31 @@ fn bisect(s: &Sat, obs: &Observer, mut a: f64, mut b: f64, thr: f64, rising: boo
         }
     }
     0.5 * (a + b)
+}
+
+/// Golden-section search for the elevation maximum in [a, b] (to ~0.02 s).
+fn refine_max(s: &Sat, obs: &Observer, mut a: f64, mut b: f64) -> (f64, f64) {
+    let g = 0.5 * (5f64.sqrt() - 1.0);
+    let mut c = b - g * (b - a);
+    let mut d = a + g * (b - a);
+    let (mut fc, mut fd) = (el_at(s, obs, c), el_at(s, obs, d));
+    while b - a > 0.02 {
+        if fc > fd {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - g * (b - a);
+            fc = el_at(s, obs, c);
+        } else {
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + g * (b - a);
+            fd = el_at(s, obs, d);
+        }
+    }
+    let t = 0.5 * (a + b);
+    (t, el_at(s, obs, t))
 }
 
 pub fn passes(s: &Sat, obs: &Observer, t0: f64, hours: f64, min_el: f64) -> Vec<Pass> {
@@ -296,20 +326,48 @@ fn passes_fine(s: &Sat, obs: &Observer, t0: f64, t_end: f64, min_el: f64) -> Vec
                 }
                 x += 5.0;
             }
+            // golden-section refinement of the culmination (the 5 s scan alone is off by up to 2.5 s / 2.5 deg)
+            let (tm2, em2) = refine_max(s, obs, (tm - 5.0).max(rise), (tm + 5.0).min(set));
+            if em2 > em {
+                tm = tm2;
+                em = em2;
+            }
             if em >= min_el {
                 // visibility: sunlit and dark sky
                 let (mut vs, mut ve) = (None, None);
+                let vthr = min_el.min(10.0);
+                let cond = |x: f64| -> (bool, bool, bool) {
+                    match s.look(obs, x) {
+                        Some(l) => (l.sunlit, astro::sun_el(obs, x) < -6.0, l.el >= vthr),
+                        None => (false, false, false),
+                    }
+                };
+                let mut mark = |x: f64, c: (bool, bool, bool)| {
+                    if c.0 && c.1 && c.2 {
+                        if vs.is_none() {
+                            vs = Some(x);
+                        }
+                        ve = Some(x);
+                    }
+                };
+                // 10 s scan; wherever any condition flips between samples, rescan that gap at 1 s so short
+                // windows (a few seconds of sunlight above the threshold before eclipse) are not stepped over.
                 let mut x = rise;
-                while x <= set {
-                    if let Some(l) = s.look(obs, x) {
-                        if l.sunlit && astro::sun_el(obs, x) < -6.0 && l.el >= min_el.min(10.0) {
-                            if vs.is_none() {
-                                vs = Some(x);
-                            }
-                            ve = Some(x);
+                let mut c = cond(x);
+                mark(x, c);
+                while x < set {
+                    let xn = (x + 10.0).min(set);
+                    let cn = cond(xn);
+                    if cn != c {
+                        let mut y = x + 1.0;
+                        while y < xn {
+                            mark(y, cond(y));
+                            y += 1.0;
                         }
                     }
-                    x += 10.0;
+                    mark(xn, cn);
+                    x = xn;
+                    c = cn;
                 }
                 let la = |tt: f64| s.look(obs, tt).map(|l| l.az).unwrap_or(0.0);
                 let mag_t = vs.map(|a| {

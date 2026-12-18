@@ -467,7 +467,7 @@ impl Engine {
         // star labels
         let mut labels = Vec::new();
         let jd = astro::jd_from_unix(t);
-        let m = obs.r_enu_ecef() * astro::r_ecef_inertial(jd) * astro::precession(jd);
+        let m = obs.r_enu_ecef() * astro::r_ecef_j2000(jd);
         let att_t = att.transpose();
         for s in self.cat.stars.iter() {
             if s.mag > 2.6 {
