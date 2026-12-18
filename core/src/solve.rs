@@ -649,7 +649,7 @@ pub fn track(blobs: &[Blob], cam: &Cam, refs: &[V3], mags: &[f32], prior: &M3, p
             return None;
         }
         let (r1, _) = fit(blobs, cam, refs, &m);
-        let mut s = refine(blobs, cam, refs, &cand, &r1, p, false)?;
+        let mut s = refine(blobs, cam, refs, &cand, &r1, p, p.fit_k1)?;
         if s.matches.len() < need || s.rms_arcsec > max_rms {
             return None;
         }

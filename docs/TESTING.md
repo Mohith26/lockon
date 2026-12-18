@@ -166,3 +166,16 @@ Measured (11 single-camera photos as of this commit; small corpus, see REPORT_st
 | detect time 1600 px (Mac) | < 30 ms | 5 ms | 5-9 ms |
 
 Degraded variants (HELD-OUT LIS correct / WRONG): half-resolution 72/81 / 0, +4 DN noise 81/81 / 0, gamma 1.8 79/81 / 0, centred 4:3 crop 61/81 / 0.
+
+## Lens-distortion fix (Dec 17 2026, found while building the demo video)
+
+Tracking solves never fitted radial distortion (k1), and the engine only updated its k1 estimate from lost-in-space
+solves, which match only central stars. With the simulated iPhone lens (k1 = -0.03) k1 stuck at -0.009 and the star
+fit RMS was ~450 arcsec. Tracking now fits k1 and feeds it back (weight 0.15 when >= 15 stars match).
+- Demo sim (true k1 -0.03): star-fit RMS 452" -> 33", fitted k1 -0.009 -> -0.030, cross-track 0.010 deg -> 0.001 deg.
+- `lockon sim all`: nominal median residual 0.0349 deg -> 0.0019 deg (98.9% tracked); 11/12 pass. hot_spot_steady_no_sat
+  still fails (known residual risk, unchanged).
+- Real photos (lockon-eval): unchanged, 108/117 correct, 0 wrong. skytest 49/50, no wrong solves.
+- Real-phone effect unverified: iOS may already correct lens distortion in video frames.
+
+Demo video: `core/src/bin/lockon-demo.rs` (synthetic sky + real engine) and `demo/compose.py` (app-styled overlay).

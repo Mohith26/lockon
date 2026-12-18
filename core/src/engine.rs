@@ -575,10 +575,14 @@ impl Engine {
         if let Some(s) = &sol {
             frame_att = s.r;
             matched_idx = s.matches.iter().map(|m| m.0).collect();
-            if s.method == "lost_in_space" && s.matches.len() >= 10 {
-                self.k1 = 0.7 * self.k1 + 0.3 * s.k1;
+            // Lens model: LIS solves and well-matched tracking solves both refine k1 / focal. Tracking must
+            // contribute too: with k1 stuck at the first LIS estimate, edge stars never fall inside the tight
+            // match tolerance and k1 cannot converge (demo sim, true k1 -0.03: stuck at -0.009, star-fit rms 450").
+            let lens_w = if s.method == "lost_in_space" && s.matches.len() >= 10 { 0.3 } else if s.matches.len() >= 15 { 0.15 } else { 0.0 };
+            if lens_w > 0.0 {
+                self.k1 = (1.0 - lens_w) * self.k1 + lens_w * s.k1;
                 if s.f_scale.is_finite() {
-                    self.f_scale = (0.7 * self.f_scale + 0.3 * self.f_scale * s.f_scale).clamp(0.9, 1.1);
+                    self.f_scale = ((1.0 - lens_w) * self.f_scale + lens_w * self.f_scale * s.f_scale).clamp(0.9, 1.1);
                 }
             }
             cam.k1 = s.k1;
