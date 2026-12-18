@@ -11,6 +11,8 @@ pub struct Sat {
     pub mean_motion: f64,
     pub constants: sgp4::Constants,
     pub std_mag: Option<f64>,
+    /// CelesTrak groups this object was loaded from (e.g. "visual", "starlink")
+    pub groups: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -23,15 +25,25 @@ pub struct Look {
     pub teme: V3,
 }
 
-/// Standard magnitudes (1000 km range, half illuminated) for a few well-known objects.
-fn std_mag(norad: u32, name: &str) -> Option<f64> {
+/// ROUGH standard magnitudes (1000 km range, half illuminated). Category defaults, not measurements:
+/// real brightness varies a lot with attitude and solar panels. Unknown objects stay None.
+pub fn std_mag(norad: u32, name: &str) -> Option<f64> {
+    let n = name.to_ascii_uppercase();
     match norad {
-        25544 => Some(-1.8),  // ISS
-        48274 => Some(-0.9),  // CSS Tianhe
-        20580 => Some(2.2),   // HST
+        25544 => Some(-1.8), // ISS
+        48274 => Some(-0.9), // CSS Tianhe
+        20580 => Some(2.2),  // HST
         _ => {
-            if name.starts_with("STARLINK") {
-                Some(4.5)
+            if n.starts_with("BLUEBIRD") || n.starts_with("SPACEMOBILE") {
+                Some(1.0)
+            } else if n.starts_with("STARLINK") {
+                Some(5.0)
+            } else if n.starts_with("ONEWEB") {
+                Some(8.0)
+            } else if n.starts_with("IRIDIUM") {
+                Some(6.0)
+            } else if n.contains("R/B") {
+                Some(4.0)
             } else {
                 None
             }
@@ -54,6 +66,7 @@ impl Sat {
             epoch_str: e.datetime.format("%Y-%m-%dT%H:%M:%S").to_string(),
             mean_motion: e.mean_motion,
             constants,
+            groups: Vec::new(),
         })
     }
 
@@ -113,6 +126,7 @@ pub fn sunlit(r_sat: &V3, sun: &V3) -> bool {
 pub struct Pass {
     pub norad: u32,
     pub name: String,
+    pub groups: Vec<String>,
     pub rise_unix: f64,
     pub rise_az: f64,
     pub max_unix: f64,
@@ -147,12 +161,102 @@ fn bisect(s: &Sat, obs: &Observer, mut a: f64, mut b: f64, thr: f64, rising: boo
 }
 
 pub fn passes(s: &Sat, obs: &Observer, t0: f64, hours: f64, min_el: f64) -> Vec<Pass> {
+    passes_in(s, obs, t0, hours, min_el, None)
+}
+
+/// Dark-sky intervals (sun below -6 deg) in [t0, t0 + hours], 60 s resolution.
+pub fn dark_intervals(obs: &Observer, t0: f64, hours: f64) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    let t_end = t0 + hours * 3600.0;
+    let mut t = t0;
+    let mut start: Option<f64> = None;
+    while t <= t_end + 60.0 {
+        let dark = astro::sun_el(obs, t.min(t_end)) < -6.0;
+        match (dark, start) {
+            (true, None) => start = Some(t - 60.0),
+            (false, Some(a)) => {
+                out.push((a.max(t0), t));
+                start = None;
+            }
+            _ => {}
+        }
+        t += 60.0;
+    }
+    if let Some(a) = start {
+        out.push((a.max(t0), t_end));
+    }
+    out
+}
+
+/// Pass search. If `windows` is given, only passes that overlap one of the windows are searched
+/// (used to skip daytime when only visible passes are wanted).
+pub fn passes_in(s: &Sat, obs: &Observer, t0: f64, hours: f64, min_el: f64, windows: Option<&[(f64, f64)]>) -> Vec<Pass> {
     let mut out = Vec::new();
     if s.mean_motion < 6.0 {
         return out; // not a LEO pass-er
     }
-    let step = 20.0;
+    // quick reachability: a satellite whose inclination keeps it far from the observer's latitude never rises high
+    match windows {
+        Some(ws) => {
+            for &(a, b) in ws {
+                let mut ps = passes_raw(s, obs, a - 900.0, (b - a + 900.0) / 3600.0, min_el);
+                ps.retain(|p| p.set_unix >= a && p.rise_unix <= b && p.set_unix >= t0);
+                for p in ps {
+                    if !out.iter().any(|q: &Pass| (q.rise_unix - p.rise_unix).abs() < 30.0) {
+                        out.push(p);
+                    }
+                }
+            }
+            out
+        }
+        None => passes_raw(s, obs, t0, hours, min_el),
+    }
+}
+
+/// Coarse geometric pre-filter: sample every 120 s and keep only windows where the sub-satellite point
+/// is close enough to the observer that the satellite could be above the horizon. Then run the fine search there.
+fn passes_raw(s: &Sat, obs: &Observer, t0: f64, hours: f64, min_el: f64) -> Vec<Pass> {
     let t_end = t0 + hours * 3600.0;
+    let o = obs.ecef_km().normalize();
+    let coarse = 120.0;
+    let rate_deg_s = s.mean_motion * 360.0 / 86400.0 + 0.0042; // orbital + Earth rotation
+    let margin = (0.5 * coarse * rate_deg_s + 1.5) * D2R;
+    let mut wins: Vec<(f64, f64)> = Vec::new();
+    let mut t = t0 - coarse;
+    while t <= t_end + coarse {
+        if let Some(r) = s.teme(t) {
+            let rn = r.norm();
+            let ecef = astro::r_ecef_inertial(astro::jd_from_unix(t)) * r;
+            let lam = (astro::RE_KM / rn).clamp(-1.0, 1.0).acos();
+            if ang(&ecef, &o) < lam + margin {
+                let (a, b) = (t - coarse, t + coarse);
+                match wins.last_mut() {
+                    Some(w) if a <= w.1 => w.1 = b,
+                    _ => wins.push((a, b)),
+                }
+            }
+        }
+        t += coarse;
+    }
+    let mut out: Vec<Pass> = Vec::new();
+    for (a, b) in wins {
+        let a = a.max(t0 - 1800.0);
+        for p in passes_fine(s, obs, a, b.min(t_end + 1800.0), min_el) {
+            if p.set_unix < t0 || p.rise_unix > t_end {
+                continue;
+            }
+            if !out.iter().any(|q| (q.rise_unix - p.rise_unix).abs() < 30.0) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.rise_unix.partial_cmp(&b.rise_unix).unwrap());
+    out
+}
+
+fn passes_fine(s: &Sat, obs: &Observer, t0: f64, t_end: f64, min_el: f64) -> Vec<Pass> {
+    let mut out = Vec::new();
+    let step = if min_el >= 10.0 { 30.0 } else { 20.0 };
     let horizon = 0.0;
     let mut t = t0;
     let mut prev = el_at(s, obs, t);
@@ -215,6 +319,7 @@ pub fn passes(s: &Sat, obs: &Observer, t0: f64, hours: f64, min_el: f64) -> Vec<
                 out.push(Pass {
                     norad: s.norad,
                     name: s.name.clone(),
+                    groups: s.groups.clone(),
                     rise_unix: rise,
                     rise_az: la(rise),
                     max_unix: tm,
@@ -236,4 +341,58 @@ pub fn passes(s: &Sat, obs: &Observer, t0: f64, hours: f64, min_el: f64) -> Vec<
         t = tn;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load() -> Vec<Sat> {
+        let s = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../data/gp.json")).unwrap();
+        let v: Vec<serde_json::Value> = serde_json::from_str(&s).unwrap();
+        v.into_iter()
+            .step_by(37)
+            .filter_map(|x| serde_json::from_value::<sgp4::Elements>(x).ok())
+            .filter_map(|e| Sat::from_elements(&e))
+            .collect()
+    }
+
+    /// The coarse geometric pre-filter must not drop passes found by the brute-force scan.
+    #[test]
+    fn prefilter_matches_bruteforce() {
+        let sats = load();
+        let mut n_brute = 0;
+        let mut missed = Vec::new();
+        for obs in [
+            Observer { lat_deg: 35.994, lon_deg: -78.899, alt_m: 100.0 },
+            Observer { lat_deg: 64.8, lon_deg: -147.7, alt_m: 100.0 },
+            Observer { lat_deg: -33.9, lon_deg: 151.2, alt_m: 0.0 },
+        ] {
+            for s in &sats {
+                let t0 = s.epoch_unix + 3600.0;
+                let fast = passes_raw(s, &obs, t0, 12.0, 10.0);
+                let brute: Vec<Pass> = passes_fine(s, &obs, t0, t0 + 12.0 * 3600.0, 10.0);
+                for b in &brute {
+                    if b.set_unix < t0 + 600.0 || b.rise_unix > t0 + 12.0 * 3600.0 - 600.0 {
+                        continue; // edge passes: windows differ by design
+                    }
+                    n_brute += 1;
+                    if !fast.iter().any(|f| (f.max_unix - b.max_unix).abs() < 60.0 && (f.max_el - b.max_el).abs() < 0.5) {
+                        missed.push((s.name.clone(), b.max_el));
+                    }
+                }
+            }
+        }
+        println!("brute-force passes {n_brute}, missed by fast search {}", missed.len());
+        assert!(n_brute > 100);
+        assert!(missed.is_empty(), "missed: {:?}", &missed[..missed.len().min(10)]);
+    }
+
+    #[test]
+    fn std_mag_categories() {
+        assert_eq!(std_mag(25544, "ISS (ZARYA)"), Some(-1.8));
+        assert_eq!(std_mag(1, "STARLINK-1234"), Some(5.0));
+        assert_eq!(std_mag(1, "CZ-4B R/B"), Some(4.0));
+        assert_eq!(std_mag(1, "SOME CUBESAT"), None);
+    }
 }

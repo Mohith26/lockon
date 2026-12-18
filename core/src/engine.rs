@@ -186,13 +186,39 @@ impl Engine {
     }
 
     pub fn load_gp_json(&mut self, s: &str) -> Result<usize, String> {
+        self.load_gp_json_group(s, None)
+    }
+
+    /// Merge CelesTrak OMM JSON. Group membership comes from each object's "LOCKON_GROUPS" field when present,
+    /// plus `group` if given; memberships merge when the same NORAD id appears in several groups.
+    pub fn load_gp_json_group(&mut self, s: &str, group: Option<&str>) -> Result<usize, String> {
         let v: Vec<Value> = serde_json::from_str(s).map_err(|e| e.to_string())?;
         for item in v {
+            let mut groups: Vec<String> = item
+                .get("LOCKON_GROUPS")
+                .and_then(|g| g.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|x| x.to_string())).collect())
+                .unwrap_or_default();
+            if let Some(g) = group {
+                if !g.is_empty() && !groups.iter().any(|x| x == g) {
+                    groups.push(g.to_string());
+                }
+            }
             if let Ok(e) = serde_json::from_value::<sgp4::Elements>(item) {
-                if let Some(sat) = Sat::from_elements(&e) {
+                if let Some(mut sat) = Sat::from_elements(&e) {
+                    let old_groups = self.sats.get(&sat.norad).map(|o| o.groups.clone()).unwrap_or_default();
+                    let mut merged = old_groups;
+                    for g in groups {
+                        if !merged.contains(&g) {
+                            merged.push(g);
+                        }
+                    }
                     let newer = self.sats.get(&sat.norad).map(|o| sat.epoch_unix >= o.epoch_unix).unwrap_or(true);
                     if newer {
+                        sat.groups = merged;
                         self.sats.insert(sat.norad, sat);
+                    } else if let Some(o) = self.sats.get_mut(&sat.norad) {
+                        o.groups = merged;
                     }
                 }
             }
@@ -202,24 +228,92 @@ impl Engine {
     }
 
     pub fn satellites_json(&self) -> String {
-        let mut v: Vec<_> = self.sats.values().map(|s| json!({"norad": s.norad, "name": s.name, "epoch": s.epoch_str})).collect();
+        let mut v: Vec<_> = self
+            .sats
+            .values()
+            .map(|s| json!({"norad": s.norad, "name": s.name, "epoch": s.epoch_str, "groups": s.groups}))
+            .collect();
         v.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         Value::Array(v).to_string()
     }
 
+    pub fn groups_json(&self) -> String {
+        let mut m: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for s in self.sats.values() {
+            for g in &s.groups {
+                *m.entry(g.as_str()).or_insert(0) += 1;
+            }
+        }
+        let mut v: Vec<Value> = m.into_iter().map(|(g, c)| json!({"group": g, "count": c})).collect();
+        v.sort_by(|a, b| b["count"].as_u64().cmp(&a["count"].as_u64()));
+        Value::Array(v).to_string()
+    }
+
     pub fn passes_json(&mut self, t0: f64, hours: f64, min_el: f64, norad: i32) -> String {
+        let f = if norad != 0 { json!({"norads": [norad]}) } else { json!({}) };
+        self.passes_filtered_json(t0, hours, min_el, &f.to_string())
+    }
+
+    /// filter: {"groups":[..],"norads":[..],"visible_only":bool,"max_results":n,"max_mag":x}
+    /// An object matches if it is in any listed group OR listed by NORAD id (no groups and no norads = all).
+    pub fn passes_filtered_json(&mut self, t0: f64, hours: f64, min_el: f64, filter: &str) -> String {
         let Some(obs) = self.obs else {
             return json!({"error": "observer not set", "passes": []}).to_string();
         };
-        let mut all = Vec::new();
-        for s in self.sats.values() {
-            if norad != 0 && s.norad != norad as u32 {
-                continue;
-            }
-            all.extend(orbit::passes(s, &obs, t0, hours, min_el));
+        let fv: Value = serde_json::from_str(filter).unwrap_or(json!({}));
+        let groups: Vec<String> = fv["groups"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        let norads: Vec<u32> = fv["norads"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect()).unwrap_or_default();
+        let visible_only = fv["visible_only"].as_bool().unwrap_or(false);
+        let max_results = fv["max_results"].as_u64().map(|n| n as usize);
+        let max_mag = fv["max_mag"].as_f64();
+        let all_sats = groups.is_empty() && norads.is_empty();
+        let sel: Vec<&Sat> = self
+            .sats
+            .values()
+            .filter(|s| all_sats || norads.contains(&s.norad) || s.groups.iter().any(|g| groups.contains(g)))
+            .collect();
+        let t_start = std::time::Instant::now();
+        let dark = if visible_only { Some(orbit::dark_intervals(&obs, t0, hours)) } else { None };
+        let mut all: Vec<orbit::Pass> = Vec::new();
+        if !(visible_only && dark.as_ref().map(|d| d.is_empty()).unwrap_or(false)) {
+            let nthreads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
+            let chunk = sel.len().div_ceil(nthreads).max(1);
+            let dref = dark.as_deref();
+            std::thread::scope(|sc| {
+                let hs: Vec<_> = sel
+                    .chunks(chunk)
+                    .map(|c| {
+                        sc.spawn(move || {
+                            let mut v = Vec::new();
+                            for s in c {
+                                let mut ps = orbit::passes_in(s, &obs, t0, hours, min_el, dref);
+                                if visible_only {
+                                    ps.retain(|p| p.visible);
+                                }
+                                v.extend(ps);
+                            }
+                            v
+                        })
+                    })
+                    .collect();
+                for h in hs {
+                    if let Ok(v) = h.join() {
+                        all.extend(v);
+                    }
+                }
+            });
+        }
+        if let Some(mm) = max_mag {
+            all.retain(|p| p.est_mag.map(|m| m <= mm).unwrap_or(false));
         }
         all.sort_by(|a, b| a.rise_unix.partial_cmp(&b.rise_unix).unwrap());
-        json!({"observer": {"lat": obs.lat_deg, "lon": obs.lon_deg, "alt_m": obs.alt_m}, "passes": all}).to_string()
+        let total = all.len();
+        if let Some(n) = max_results {
+            all.truncate(n);
+        }
+        json!({"observer": {"lat": obs.lat_deg, "lon": obs.lon_deg, "alt_m": obs.alt_m},
+               "n_satellites": sel.len(), "total": total, "compute_ms": round_to(t_start.elapsed().as_secs_f64() * 1000.0, 1),
+               "passes": all}).to_string()
     }
 
     pub fn set_target(&mut self, norad: i32) -> bool {

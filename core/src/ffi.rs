@@ -189,3 +189,30 @@ pub extern "C" fn lo_process_frame_json(core: *mut LoCore, frame: *const LoFrame
     };
     with_core(core, |e| e.process_frame_json(&fin, data))
 }
+
+#[no_mangle]
+pub extern "C" fn lo_load_gp_json_group(core: *mut LoCore, json: *const c_char, group: *const c_char) -> i32 {
+    let s = unsafe { cstr(json) }.to_string();
+    let g = unsafe { cstr(group) }.to_string();
+    let mut out = -1i32;
+    let p = with_core(core, |e| {
+        out = match e.load_gp_json_group(&s, if g.is_empty() { None } else { Some(&g) }) {
+            Ok(n) => n as i32,
+            Err(_) => -1,
+        };
+        String::new()
+    });
+    lo_string_free(p);
+    out
+}
+
+#[no_mangle]
+pub extern "C" fn lo_groups_json(core: *mut LoCore) -> *mut c_char {
+    with_core(core, |e| e.groups_json())
+}
+
+#[no_mangle]
+pub extern "C" fn lo_passes_filtered_json(core: *mut LoCore, unix_start: f64, hours: f64, min_el_deg: f64, filter_json: *const c_char) -> *mut c_char {
+    let f = unsafe { cstr(filter_json) }.to_string();
+    with_core(core, |e| e.passes_filtered_json(unix_start, hours, min_el_deg, if f.is_empty() { "{}" } else { &f }))
+}

@@ -63,6 +63,20 @@ typedef struct {
 // Process one camera frame. luma points to the Y plane (8-bit). Returns result JSON (docs/API.md).
 char *lo_process_frame_json(LoCore *core, const LoFrame *frame, const uint8_t *luma);
 
+// ---- ABI v1.1 (satellite groups) ----
+
+// Like lo_load_gp_json, and tags every object with `group` (may be NULL/""). Objects may also carry a
+// "LOCKON_GROUPS" array (bundled gp.json). Group memberships merge across loads. Returns total loaded or -1.
+int32_t lo_load_gp_json_group(LoCore *core, const char *json, const char *group);
+
+// [{"group":"starlink","count":6000}, ...] sorted by count.
+char *lo_groups_json(LoCore *core);
+
+// Passes for a filtered set, computed in parallel. filter_json e.g.
+// {"groups":["visual","stations"],"norads":[25544],"visible_only":true,"max_results":300,"max_mag":null}
+// (no groups and no norads = every loaded satellite). Same pass schema as lo_passes_json, plus "groups".
+char *lo_passes_filtered_json(LoCore *core, double unix_start, double hours, double min_el_deg, const char *filter_json);
+
 #ifdef __cplusplus
 }
 #endif

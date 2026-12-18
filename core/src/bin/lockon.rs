@@ -30,21 +30,23 @@ fn main() {
     let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("help");
     match cmd {
         "passes" => {
+            // passes <lat> <lon> [hours] [norad | filter-json] [min_el]
             let lat: f64 = args[2].parse().unwrap();
             let lon: f64 = args[3].parse().unwrap();
             let hours: f64 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(12.0);
-            let only: i32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let sel = args.get(5).cloned().unwrap_or_else(|| "{\"visible_only\":true}".to_string());
+            let filter = if sel.trim_start().starts_with('{') { sel } else { format!("{{\"norads\":[{}]}}", sel) };
+            let min_el: f64 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(10.0);
             let mut e = engine_with_data();
             e.set_observer(lat, lon, 100.0);
+            eprintln!("loaded {} satellites; groups {}", e.sats.len(), e.groups_json());
             let t0 = std::time::Instant::now();
-            let v: Value = serde_json::from_str(&e.passes_json(now(), hours, 10.0, only)).unwrap();
-            eprintln!("computed in {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
-            for p in v["passes"].as_array().unwrap() {
-                if only == 0 && !p["visible"].as_bool().unwrap_or(false) {
-                    continue;
-                }
-                println!("{:<26} rise {} max_el {:5.1} vis {} mag {}", p["name"].as_str().unwrap(),
-                    fmt_t(p["rise_unix"].as_f64().unwrap()), p["max_el"].as_f64().unwrap(), p["visible"], p["est_mag"]);
+            let v: Value = serde_json::from_str(&e.passes_filtered_json(now(), hours, min_el, &filter)).unwrap();
+            eprintln!("filter {} -> {} satellites, {} passes, computed in {:.0} ms (core reports {} ms)", filter, v["n_satellites"], v["total"],
+                t0.elapsed().as_secs_f64() * 1000.0, v["compute_ms"]);
+            for p in v["passes"].as_array().unwrap().iter().take(40) {
+                println!("{:<26} rise {} max_el {:5.1} vis {} mag {} groups {}", p["name"].as_str().unwrap(),
+                    fmt_t(p["rise_unix"].as_f64().unwrap()), p["max_el"].as_f64().unwrap(), p["visible"], p["est_mag"], p["groups"]);
             }
         }
         "look" => {
