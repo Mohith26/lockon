@@ -33,11 +33,15 @@ pub struct DetectParams {
     pub max_blobs: usize,
     pub cell: usize,
     pub border: usize,
+    /// blobs larger than this are re-segmented into compact cores (saturated stars, stars merged with glow)
+    pub deblend_area: u32,
+    /// hard cap on pixels collected for one connected region before it is deblended
+    pub hard_area: u32,
 }
 
 impl Default for DetectParams {
     fn default() -> Self {
-        DetectParams { k_sigma: 5.0, min_delta: 5.0, min_area: 2, max_area: 4000, max_blobs: 250, cell: 32, border: 4 }
+        DetectParams { k_sigma: 5.0, min_delta: 5.0, min_area: 2, max_area: 4000, max_blobs: 400, cell: 32, border: 4, deblend_area: 200, hard_area: 200_000 }
     }
 }
 
@@ -165,7 +169,7 @@ pub fn detect(luma: &[u8], w: usize, h: usize, stride: usize, p: &DetectParams) 
             stack.push((x, y));
             let mut too_big = false;
             while let Some((cx, cy)) = stack.pop() {
-                if pix.len() < p.max_area as usize + 1 {
+                if pix.len() < p.hard_area as usize {
                     pix.push((cx, cy));
                 } else {
                     too_big = true;
@@ -186,55 +190,133 @@ pub fn detect(luma: &[u8], w: usize, h: usize, stride: usize, p: &DetectParams) 
             if too_big || (pix.len() as u32) < p.min_area {
                 continue;
             }
-            let (mut sw, mut sx, mut sy, mut peak) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-            for &(px, py) in &pix {
-                let (bg, _) = grid.at(px, py);
-                let v = (luma[py * stride + px] as f32 - bg).max(0.0) as f64;
-                sw += v;
-                sx += v * px as f64;
-                sy += v * py as f64;
-                if v > peak {
-                    peak = v;
-                }
-            }
-            if sw <= 0.0 {
+            if pix.len() as u32 > p.deblend_area {
+                deblend(luma, stride, &grid, &pix, p, &mut blobs);
                 continue;
             }
-            let mx = sx / sw;
-            let my = sy / sw;
-            let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
-            for &(px, py) in &pix {
-                let (bg, _) = grid.at(px, py);
-                let v = (luma[py * stride + px] as f32 - bg).max(0.0) as f64;
-                let dx = px as f64 - mx;
-                let dy = py as f64 - my;
-                sxx += v * dx * dx;
-                syy += v * dy * dy;
-                sxy += v * dx * dy;
+            if let Some(b) = measure(luma, stride, &grid, &pix, None) {
+                blobs.push(b);
             }
-            sxx /= sw;
-            syy /= sw;
-            sxy /= sw;
-            let tr = sxx + syy;
-            let det = sxx * syy - sxy * sxy;
-            let disc = (tr * tr / 4.0 - det).max(0.0).sqrt();
-            let l1 = (tr / 2.0 + disc).max(0.08);
-            let l2 = (tr / 2.0 - disc).max(0.08);
-            let theta = 0.5 * (2.0 * sxy).atan2(sxx - syy);
-            blobs.push(Blob {
-                px: mx + 0.5 - 0.5, // pixel centers at integer coords
-                py: my,
-                flux: sw,
-                peak,
-                area: pix.len() as u32,
-                fwhm: 2.3548 * ((l1 + l2) / 2.0).sqrt(),
-                elong: (l1 / l2).sqrt(),
-                theta,
-            });
         }
     }
     stats.n_raw = n_raw;
-    blobs.sort_by(|a, b| b.flux.partial_cmp(&a.flux).unwrap());
+    // deterministic order (flux, then position) so the kept set is stable frame to frame
+    blobs.sort_by(|a, b| b.flux.partial_cmp(&a.flux).unwrap().then(a.py.partial_cmp(&b.py).unwrap()).then(a.px.partial_cmp(&b.px).unwrap()));
     blobs.truncate(p.max_blobs);
     (blobs, stats)
+}
+
+/// Intensity-weighted centroid and second moments of a pixel set. `uniform_above`: weight every pixel equally
+/// (used for saturated cores, whose clipped profile carries no centroid information beyond its shape).
+fn measure(luma: &[u8], stride: usize, grid: &Grid, pix: &[(usize, usize)], uniform_above: Option<f32>) -> Option<Blob> {
+    let wgt = |px: usize, py: usize| -> (f64, f64) {
+        let (bg, _) = grid.at(px, py);
+        let raw = luma[py * stride + px] as f32;
+        let v = (raw - bg).max(0.0) as f64;
+        (if uniform_above.is_some() { 1.0 } else { v }, v)
+    };
+    let (mut sw, mut sx, mut sy, mut peak, mut flux) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for &(px, py) in pix {
+        let (w, v) = wgt(px, py);
+        sw += w;
+        sx += w * px as f64;
+        sy += w * py as f64;
+        flux += v;
+        peak = peak.max(v);
+    }
+    if sw <= 0.0 || flux <= 0.0 {
+        return None;
+    }
+    let (mx, my) = (sx / sw, sy / sw);
+    let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
+    for &(px, py) in pix {
+        let (w, _) = wgt(px, py);
+        let (dx, dy) = (px as f64 - mx, py as f64 - my);
+        sxx += w * dx * dx;
+        syy += w * dy * dy;
+        sxy += w * dx * dy;
+    }
+    sxx /= sw;
+    syy /= sw;
+    sxy /= sw;
+    let tr = sxx + syy;
+    let det = sxx * syy - sxy * sxy;
+    let disc = (tr * tr / 4.0 - det).max(0.0).sqrt();
+    let l1 = (tr / 2.0 + disc).max(0.08);
+    let l2 = (tr / 2.0 - disc).max(0.08);
+    Some(Blob { px: mx, py: my, flux, peak, area: pix.len() as u32, fwhm: 2.3548 * ((l1 + l2) / 2.0).sqrt(), elong: (l1 / l2).sqrt(), theta: 0.5 * (2.0 * sxy).atan2(sxx - syy) })
+}
+
+/// Re-segment a large region into compact cores: pixels above a raised level (saturation, or halfway
+/// between background and peak), connected, each core becoming one blob that carries a share of the
+/// region's flux. Handles bloated saturated stars and stars sitting inside glow/nebulosity.
+fn deblend(luma: &[u8], stride: usize, grid: &Grid, pix: &[(usize, usize)], p: &DetectParams, out: &mut Vec<Blob>) {
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+    let mut peak_raw = 0u8;
+    let mut total = 0.0f64;
+    for &(x, y) in pix {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+        let raw = luma[y * stride + x];
+        peak_raw = peak_raw.max(raw);
+        let (bg, _) = grid.at(x, y);
+        total += (raw as f32 - bg).max(0.0) as f64;
+    }
+    let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+    let saturated = peak_raw >= 250;
+    let mut inreg = vec![false; bw * bh];
+    for &(x, y) in pix {
+        inreg[(y - y0) * bw + (x - x0)] = true;
+    }
+    let level = |x: usize, y: usize| -> bool {
+        let raw = luma[y * stride + x] as f32;
+        if saturated {
+            raw >= 250.0
+        } else {
+            let (bg, _) = grid.at(x, y);
+            raw >= bg + 0.5 * (peak_raw as f32 - bg)
+        }
+    };
+    let mut cores: Vec<(Blob, f64)> = Vec::new();
+    let mut stack = Vec::new();
+    let mut cp: Vec<(usize, usize)> = Vec::new();
+    for yy in 0..bh {
+        for xx in 0..bw {
+            let i = yy * bw + xx;
+            if !inreg[i] || !level(xx + x0, yy + y0) {
+                continue;
+            }
+            inreg[i] = false;
+            stack.clear();
+            cp.clear();
+            stack.push((xx, yy));
+            while let Some((cx, cy)) = stack.pop() {
+                cp.push((cx + x0, cy + y0));
+                for ny in cy.saturating_sub(1)..=(cy + 1).min(bh - 1) {
+                    for nx in cx.saturating_sub(1)..=(cx + 1).min(bw - 1) {
+                        let j = ny * bw + nx;
+                        if inreg[j] && level(nx + x0, ny + y0) {
+                            inreg[j] = false;
+                            stack.push((nx, ny));
+                        }
+                    }
+                }
+            }
+            if (cp.len() as u32) < p.min_area || cp.len() as u32 > p.max_area {
+                continue;
+            }
+            if let Some(b) = measure(luma, stride, grid, &cp, if saturated { Some(250.0) } else { None }) {
+                // compact cores only: a long thin core is a trail/edge, keep it as-is (finder handles streaks)
+                let w = b.flux;
+                cores.push((b, w));
+            }
+        }
+    }
+    let wsum: f64 = cores.iter().map(|c| c.1).sum();
+    for (mut b, w) in cores {
+        b.flux = total * w / wsum.max(1e-9);
+        out.push(b);
+    }
 }
