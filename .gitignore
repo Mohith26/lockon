@@ -5,9 +5,9 @@ ios/build/
 *.xcuserstate
 xcuserdata/
 DerivedData/
-eval/raw/
-eval/frames/
-eval/astrometry_cache/
+eval/raw
+eval/frames
+eval/astrometry_cache
 eval/tetra3_wide.npz
 eval/overlays/
 ref_stale/
