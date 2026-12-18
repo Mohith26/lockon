@@ -28,6 +28,28 @@ Not verified: anything on the phone (CoreMotion conventions, sensor orientation/
 the 1920x1440 format, frame timestamp convention, real star detection through the iPhone ISP), the 5x telephoto in the
 field, and REASON-1 brightness.
 
+## Current main: combined results after two test-and-improve rounds (Dec 17 2026, Mac only)
+
+Real-photo corpus: 121 Wikimedia Commons sky photos (pinned list `eval/commons_candidates.json`, fetched by `eval/fetch_corpus.py`).
+Truth comes from astrometry.net with SIP distortion, hinted by tetra3, and is accepted only if >= 8 catalog stars land within 3 px of
+independently extracted centroids (median <= 2 px). 19 photos pass that bar today; most rejects are twilight/landscape shots with too few
+stars or solves that timed out. Composites and annotated images are excluded from scoring.
+
+| Component | Test | Result on merged main |
+|---|---|---|
+| Orbit look angles | 558 sats x 3 sites vs Skyfield | p99 0.036 arcsec, range p99 0.42 m |
+| Pass events | 7,412 passes vs Skyfield find_events | 0 missed (max el >= 10 deg), rise/set p99 0.34 s |
+| Star ID from compass-grade prior | 13 single-camera photos, 9 trials each | 108/117 correct, 0 wrong (all 9 misses are photo 118, 14 mostly faint stars) |
+| Bright-star detection | held-out photos, mag < 3.5 | 98% |
+| Whole-field fit | median of per-photo median residuals | 1.0-1.2 px; p90 up to 6 px on wide lenses (one-term radial model) |
+| Satellite lock, phone pixel scale (0.03-0.06 deg/px) | 36 sequences at 4/8/15 fps on real backgrounds | 36/36 locked, time to lock median 0.62-0.75 s |
+| Satellite lock, all scales | 78 sequences | 70/78 (89.7%); misses are faint satellites on narrow-field photos |
+| False lock, no satellite | 1,560 null sequences (random, near star, near unmatched blob) | 4 (0.26%, 95% upper bound 0.64%); old 2-frame rule: 96.6% |
+| SIL scenarios | `lockon sim all` (12) | 10 pass; steady_tracking_0.1deg (89.8% tracked, 9.5 s to lock) and hot_spot_steady_no_sat (false lock after 206 s) fail: round 3 in progress |
+
+Streak matched filter: tested on and off on the same 1,560 null / 78 true sequences. On: false locks 1.15%, locks 93.6%. Off: 0.26%, 89.7%.
+At phone pixel scale both locked 36/36, so it ships OFF (`Config.streak_filter = false`).
+
 ## Satellite finder (real-photo eval, Dec 17 2026, Mac only)
 
 Harness: `core/src/bin/eval_sats.rs` (`eval_sats all`, shardable with `SHARD=k/N OUT=...`, merged with
