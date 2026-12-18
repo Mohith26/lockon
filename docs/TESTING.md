@@ -71,3 +71,27 @@ Bugs found and fixed by this suite:
    rescans at 1 s wherever a condition flips between samples.
 
 Not covered: brightness. The category magnitudes are rough guesses and were not checked against observed magnitudes.
+
+## Star pipeline on real photos
+
+Harness: `core/src/bin/lockon-eval.rs` (run `LOCKON_EVAL=~/lockon/eval ./target/release/lockon-eval`, optional `LOCKON_VARIANT=half|noise|gamma|crop43`), report `eval/report_stars.py` -> `eval/REPORT_stars.md` + `eval/overlays/NNN.jpg`.
+
+- Corpus: Wikimedia Commons night-sky photos (CC/PD), 1600 px. Reference per photo from astrometry.net (4100 index, SIP-3) on centroids from tetra3's extractor; accepted only if >= 8 catalog stars land within 3 px of extracted centroids with median <= 2 px; tetra3 wide-DB solve as cross-check. Photos whose reference cannot be represented by one pinhole+radial camera (mosaics, insets) are excluded and listed.
+- Intrinsics: each photo's camera (focal, principal point, k1) is calibrated from its reference star list, standing in for the phone's known intrinsics; every solve trial perturbs the focal length by up to +/-2%.
+- Split: even ids = DEV (tuning), odd ids = HELD-OUT (report only).
+- Verdicts: correct (IDs agree with the reference, boresight within 3 px), imprecise (IDs agree, boresight off), WRONG (any ID contradicted by the reference or > 1 deg off), unsolved.
+
+Measured (11 single-camera photos as of this commit; small corpus, see REPORT_stars.md for per-image rows):
+
+| component | bar | DEV (2 imgs) | HELD-OUT (9 imgs) |
+|---|---|---|---|
+| LIS, compass prior 5/15/25 deg, +/-2% focal | >= 95% correct, 0 wrong | 18/18, 0 wrong | 72/81 (89%), 0 wrong |
+| LIS, wrong FOV assumed (70 deg) | report | 0/4 solved, 0 wrong | 0/16 solved, 0 wrong |
+| detection recall mag < 3.5 | >= 90% | 13/14 | 52/66 (79%) |
+| detection recall mag 3.5-5 | >= 75% | 34/35 | 119/133 (89%) |
+| field residual (median of per-image medians) | <= 1.5 px | 1.43 px | 1.21 px |
+| field residual p90 (median over images) | <= 3 px | 6.0 px | 3.1 px |
+| tracking re-solve from 0.5 deg | >= 99%, < 10 ms | 10/10, max 4.5 ms | 30/40, max 3.2 ms |
+| detect time 1600 px (Mac) | < 30 ms | 5 ms | 5-9 ms |
+
+Degraded variants (HELD-OUT LIS correct / WRONG): half-resolution 72/81 / 0, +4 DN noise 81/81 / 0, gamma 1.8 79/81 / 0, centred 4:3 crop 61/81 / 0.
