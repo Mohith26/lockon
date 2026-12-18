@@ -30,6 +30,29 @@ Points can be outside [0,width]x[0,height] (off-screen targets) so the app can d
 ```
 Sorted by rise time.
 
+## Satellite groups (ABI v1.1)
+- `lo_load_gp_json_group(core, json, group)`: merge a CelesTrak OMM JSON array and tag each object with `group`.
+  Objects may also carry `"LOCKON_GROUPS":["visual",...]` (the bundled `gp.json` does; the sgp4 parser ignores the extra
+  field). Memberships merge when one NORAD id appears in several groups; the newest epoch's elements win.
+  `lo_load_gp_json` = same with no group.
+- `lo_groups_json(core)`: `[{"group":"starlink","count":11145}, ...]`, largest first.
+- `lo_satellites_json` entries gain `"groups":[...]`.
+- `lo_passes_filtered_json(core, unix_start, hours, min_el_deg, filter_json)`:
+  ```json
+  {"groups":["visual","stations"], "norads":[25544], "visible_only":true, "max_results":300, "max_mag":null}
+  ```
+  An object matches if it is in any listed group or listed by id; no groups and no norads = all loaded objects.
+  `visible_only` keeps passes where the satellite is sunlit while the Sun is below -6 deg, and skips daylight windows
+  entirely. `max_mag` keeps only passes with a (rough) `est_mag` at or below it. Result:
+  `{"observer":{..},"n_satellites":12891,"total":6543,"compute_ms":206.5,"passes":[...]}`; `passes` is truncated to
+  `max_results` (sorted by rise time) while `total` counts all matches. Each pass gains `"groups"`.
+  `lo_passes_json(norad)` is now a thin wrapper over this with `visible_only:false`.
+- Computation: per-satellite 120 s geometric pre-filter (is the sub-satellite point within horizon range + margin),
+  30 s fine scan + bisection inside candidate windows, parallel across satellites (std::thread::scope).
+  Regression test `orbit::tests::prefilter_matches_bruteforce`: 1,749 brute-force passes, 0 missed.
+- `est_mag` uses ROUGH category defaults (not measurements): ISS -1.8, CSS -0.9, Hubble 2.2, BlueBird/SPACEMOBILE 1.0,
+  Starlink 5.0, Iridium 6.0, OneWeb 8.0, rocket bodies ("R/B") 4.0; others null.
+
 ## lo_guide_json
 ```json
 {"t":1797.0,

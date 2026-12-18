@@ -43,6 +43,23 @@ Free-account installs expire after **7 days**: just press Run again.
 - **Sessions**: Files app > On My iPhone > Lock-On > sessions/<timestamp>/ (meta.json, gp.json, frames.jsonl, f_*.pgm,
   summary.json, card.png). AirDrop the folder to the Mac to replay with the core's replay tool.
 
+## 3b. Satellites and groups
+- The app bundles **12,891 low-orbit objects** from 24 CelesTrak sources (Dec 17 2026 snapshot, `Resources/gp.json`,
+  5.8 MB): visual (brightest ~155), stations, starlink (~11.1k), oneweb, iridium-NEXT, planet, spire, weather, resource,
+  science, geodetic, engineering, education, amateur, cubesat, last-30-days, military, radar, sarsat, dmc, tdrss,
+  Reason-1 (NAME=REASON), AST SpaceMobile BlueBirds (NAME=SPACEMOBILE) and Hubble. GEO/MEO groups (GPS, Galileo,
+  Intelsat...) are left out: they don't make passes or are too faint for a phone.
+- On Wi-Fi the app refreshes each group separately (sequential, 2 h cache per group as CelesTrak asks; the header shows
+  progress). Caches live in Files > Lock-On > gp/.
+- **Filter chips** above the pass list: Bright (default: visual + stations + Reason-1 + Hubble + BlueBirds), Starlink,
+  OneWeb, Weather, Science, Amateur/CubeSat, Military, Recent launches, Everything. Passes are computed in the core in
+  parallel; the line under the chips shows how many passes/satellites and the compute time. At most 300 are listed.
+- **Search** (magnifier) covers every loaded object by name or NORAD id. Typing a number that isn't loaded offers
+  "Look up NORAD <id> on CelesTrak", which downloads and loads it, then opens tracking.
+- Brightness (mag) on pass rows is a rough category default, not a measurement. Most Starlink/OneWeb satellites are too
+  faint for the phone camera at 1x; the Bright chip is the one to use for lock tests.
+- Session recordings now store only the target's orbital elements in `gp.json` (enough for `lockon replay`).
+
 ## 4. Field-test checklist (tonight)
 1. On Wi-Fi, open the app once: orbit data refreshes (header shows "orbits Xh old").
 2. Go somewhere dark, 10 min before a pass. Let the app get a GPS fix (header says `gps`).
