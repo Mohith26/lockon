@@ -45,7 +45,7 @@ stars or solves that timed out. Composites and annotated images are excluded fro
 | Satellite lock, phone pixel scale (0.03-0.06 deg/px) | 36 sequences at 4/8/15 fps on real backgrounds | 36/36 locked, time to lock median 0.62-0.75 s |
 | Satellite lock, all scales | 78 sequences | 70/78 (89.7%); misses are faint satellites on narrow-field photos |
 | False lock, no satellite | 1,560 null sequences (random, near star, near unmatched blob) | 4 (0.26%, 95% upper bound 0.64%); old 2-frame rule: 96.6% |
-| SIL scenarios | `lockon sim all` (12) | 10 pass; steady_tracking_0.1deg (89.8% tracked, 9.5 s to lock) and hot_spot_steady_no_sat (false lock after 206 s) fail: round 3 in progress |
+| SIL scenarios | `lockon sim all` (12) | pixel-motion hold disabled for the phone build (it delayed real locks to 9.5 s and still false-locked after 206 s). With it off: steady_tracking 98.5% tracked, lock 4.9 s; hot_spot_handheld never locks; hot_spot_steady (camera-fixed spot under perfect tracking) is a known residual risk |
 
 Streak matched filter: tested on and off on the same 1,560 null / 78 true sequences. On: false locks 1.15%, locks 93.6%. Off: 0.26%, 89.7%.
 At phone pixel scale both locked 36/36, so it ships OFF (`Config.streak_filter = false`).

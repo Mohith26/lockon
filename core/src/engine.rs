@@ -97,7 +97,7 @@ impl Default for Config {
             time_offset_s: 0.0,
             gate_tol_deg: 0.0,
             gate_sep_factor: 2.0,
-            gate_px_span_factor: 1.5,
+            gate_px_span_factor: 0.0,
             streak_filter: false, // off by default: on real photos it raised gated false locks 0.26% -> 1.15% (n=1560) with no gain at phone pixel scale (36/36 both)
         }
     }
