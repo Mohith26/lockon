@@ -8,7 +8,7 @@
 use crate::astro::{self, Observer};
 use crate::catalog::{star_name, Catalog};
 use crate::detect::{self, Blob, DetectParams};
-use crate::finder::{find_target, FindParams};
+use crate::finder::{candidates, find_target, gate_tol_deg, Acquirer, FindParams};
 use crate::mathx::*;
 use crate::orbit::{self, Sat};
 use crate::solve::{self, Cam, SolveParams};
@@ -59,6 +59,12 @@ pub struct Config {
     pub correction_ttl_s: f64,
     /// manual clock offset added to frame times (s), for timing experiments
     pub time_offset_s: f64,
+    /// motion gate: a candidate is only promoted to TRACK if its offset from the prediction stays within
+    /// this tolerance (deg; 0 = auto: max(3 px, 0.05 deg)) across frames ...
+    pub gate_tol_deg: f64,
+    /// ... while the prediction itself moved at least gate_sep_factor x tolerance on the sky. A fixed star or
+    /// planet stays put while the prediction slides past, so its offset changes by rate x dt and it is rejected.
+    pub gate_sep_factor: f64,
 }
 
 impl Default for Config {
@@ -78,12 +84,14 @@ impl Default for Config {
             solve_fit_k1: true,
             refraction: true,
             search_radius_deg: 2.5,
-            track_radius_deg: 0.8,
+            track_radius_deg: 0.0,
             compass_search_radius_deg: 10.0,
             lost_after: 4,
             star_exclusion_deg: 0.12,
             correction_ttl_s: 600.0,
             time_offset_s: 0.0,
+            gate_tol_deg: 0.0,
+            gate_sep_factor: 2.0,
         }
     }
 }
@@ -140,6 +148,8 @@ pub struct Engine {
     hits: u32,
     misses: u32,
     offset: Option<(f64, f64)>, // running (along, cross) residual in degrees
+    /// multi-hypothesis motion-consistency acquisition (see finder::Acquirer)
+    acq: Acquirer,
     stats: LockStats,
     pass_cache: Option<(u32, f64, Value)>,
 }
@@ -174,6 +184,7 @@ impl Engine {
             state: LockState::NoTarget,
             hits: 0,
             misses: 0,
+            acq: Acquirer::default(),
             offset: None,
             stats: LockStats::default(),
             pass_cache: None,
@@ -325,6 +336,7 @@ impl Engine {
         self.hits = 0;
         self.misses = 0;
         self.offset = None;
+        self.acq = Acquirer::default();
         self.stats = LockStats::default();
         self.pass_cache = None;
         true
@@ -455,7 +467,7 @@ impl Engine {
         // star labels
         let mut labels = Vec::new();
         let jd = astro::jd_from_unix(t);
-        let m = obs.r_enu_ecef() * astro::r_ecef_inertial(jd) * astro::precession(jd);
+        let m = obs.r_enu_ecef() * astro::r_ecef_j2000(jd);
         let att_t = att.transpose();
         for s in self.cat.stars.iter() {
             if s.mag > 2.6 {
@@ -654,6 +666,7 @@ impl Engine {
             if self.state == LockState::Track && self.misses >= self.cfg.lost_after {
                 self.state = LockState::Lost;
                 self.offset = None;
+                self.acq.reset();
                 self.hits = 0;
             } else if self.state != LockState::Track && self.state != LockState::Lost {
                 self.state = LockState::Acquire;
@@ -666,11 +679,35 @@ impl Engine {
         if let (true, Some((a, c))) = (tracking, self.offset) {
             exp_dir = (pred_dir + m_hat * (a * D2R) + c_hat * (c * D2R)).normalize();
         }
-        let radius_deg = if tracking { self.cfg.track_radius_deg } else { self.cfg.search_radius_deg };
+        // tracking window: the smoothed offset already follows the satellite, so a tight window (4 x gate tol,
+        // >= 0.2 deg) keeps a nearby star from being picked up when the satellite fades for a frame
+        let track_r = if self.cfg.track_radius_deg > 0.0 { self.cfg.track_radius_deg } else { (4.0 * gate_tol_deg(cam)).max(0.2) };
+        let radius_deg = if tracking { track_r } else { self.cfg.search_radius_deg };
         out["search_radius_px"] = json!(r3(radius_deg / cam.pixel_scale_deg()));
         let stars_ref: Vec<V3> = refs.iter().zip(self.mags.iter()).take_while(|(_, m)| **m <= 6.5).map(|(v, _)| *v).collect();
         let fp = FindParams { radius_deg, star_exclusion_deg: self.cfg.star_exclusion_deg };
-        let best = find_target(blobs, cam, att, &exp_dir, &m_hat, matched, &stars_ref, &fp).map(|bi| (bi, 0.0));
+        let best = if tracking {
+            find_target(blobs, cam, att, &exp_dir, &m_hat, matched, &stars_ref, &fp).map(|bi| (bi, true))
+        } else {
+            // acquisition: every candidate in the window is a hypothesis; lock only on one that stays at a
+            // constant offset from the prediction while the prediction moves (fixed stars/planets drift away)
+            let cands = candidates(blobs, cam, att, &exp_dir, matched, &stars_ref, &fp);
+            let offs: Vec<(usize, f64, f64, V3)> = cands.iter().map(|&bi| {
+                let o = att * cam.ray(blobs[bi].px, blobs[bi].py);
+                let dv = o - pred_dir;
+                (bi, dv.dot(&m_hat) * R2D, dv.dot(&c_hat) * R2D, o)
+            }).collect();
+            let tol = if self.cfg.gate_tol_deg > 0.0 { self.cfg.gate_tol_deg } else { gate_tol_deg(cam) };
+            out["candidates"] = json!(cands.len());
+            let all_dirs: Vec<V3> = blobs.iter().map(|b| att * cam.ray(b.px, b.py)).collect();
+            match self.acq.update(&offs, &all_dirs, &pred_dir, tol, self.cfg.gate_sep_factor, 3) {
+                Some((bi, d_off, moved)) => {
+                    out["gate"] = json!({"d_off_deg": round_to(d_off, 4), "pred_moved_deg": round_to(moved, 4), "tol_deg": round_to(tol, 4)});
+                    Some((bi, true))
+                }
+                None => None,
+            }
+        };
         match best {
             Some((bi, _)) => {
                 let b = &blobs[bi];
@@ -689,16 +726,19 @@ impl Engine {
                 // update running offset (bounded) & state
                 let lim = self.cfg.search_radius_deg * 0.6;
                 let (along_c, cross_c) = (along.clamp(-lim, lim), cross.clamp(-lim, lim));
-                self.offset = Some(match self.offset {
-                    Some((a0, c0)) => (0.6 * a0 + 0.4 * along_c, 0.6 * c0 + 0.4 * cross_c),
-                    None => (along_c, cross_c),
-                });
-                self.hits += 1;
                 self.misses = 0;
-                if self.hits >= 2 {
+                if self.state == LockState::Track {
+                    self.offset = Some(match self.offset {
+                        Some((a0, c0)) => (0.6 * a0 + 0.4 * along_c, 0.6 * c0 + 0.4 * cross_c),
+                        None => (along_c, cross_c),
+                    });
+                    self.hits += 1;
+                } else {
+                    // passed the multi-frame motion gate in Acquirer
+                    self.hits += 1;
                     self.state = LockState::Track;
-                } else if self.state != LockState::Track {
-                    self.state = LockState::Acquire;
+                    self.offset = Some((along_c, cross_c));
+                    self.acq.reset();
                 }
                 if self.state == LockState::Track {
                     self.stats.tracked += 1;
@@ -716,6 +756,7 @@ impl Engine {
                         self.state = LockState::Lost;
                         self.hits = 0;
                         self.offset = None;
+                        self.acq.reset();
                     }
                 } else {
                     self.hits = 0;
@@ -739,6 +780,7 @@ impl Engine {
             "median_resid_deg": median(&mut r).map(|x| round_to(x, 4)),
             "median_abs_cross_deg": median(&mut c).map(|x| round_to(x, 4)),
             "median_abs_along_deg": median(&mut a).map(|x| round_to(x, 4)),
+            "gate_rejects": self.acq.rejects,
             "track_seconds": match (st.first_t, st.last_t) { (Some(a), Some(b)) => r3(b - a), _ => 0.0 },
         })
     }

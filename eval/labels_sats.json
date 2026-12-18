@@ -1,0 +1,410 @@
+[
+ {
+  "id": "090",
+  "title": "File:Geminid Shoot Satellites (51759568907).jpg",
+  "license": "CC BY 2.0",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/c/cc/Geminid_Shoot_Satellites_%2851759568907%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "has_star_ref": true,
+  "trails": [
+   {
+    "endpoints": [
+     [
+      121.4,
+      122.4
+     ],
+     [
+      1408.9,
+      163.3
+     ]
+    ],
+    "rough_endpoints": [
+     [
+      6.0,
+      123.0
+     ],
+     [
+      1571.0,
+      177.0
+     ]
+    ],
+    "refined": true,
+    "confidence": "medium",
+    "desc": "satellite trail (dashed, long exposure with gaps)"
+   }
+  ]
+ },
+ {
+  "id": "095",
+  "title": "File:2011-08-27 22-34-12-iridium-flare.jpg",
+  "license": "CC BY 3.0",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/c/c6/2011-08-27_22-34-12-iridium-flare.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "has_star_ref": false,
+  "trails": [
+   {
+    "endpoints": [
+     [
+      796.5,
+      545.9
+     ],
+     [
+      898.4,
+      516.9
+     ]
+    ],
+    "rough_endpoints": [
+     [
+      740.0,
+      555.0
+     ],
+     [
+      945.0,
+      505.0
+     ]
+    ],
+    "refined": true,
+    "confidence": "high",
+    "desc": "short satellite/Iridium streak"
+   }
+  ]
+ },
+ {
+  "id": "096",
+  "title": "File:Flara Iridium.jpg",
+  "license": "CC BY 3.0",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/4/45/Flara_Iridium.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "has_star_ref": false,
+  "trails": [
+   {
+    "endpoints": [
+     [
+      631.7,
+      234.7
+     ],
+     [
+      684.7,
+      186.7
+     ]
+    ],
+    "rough_endpoints": [
+     [
+      529.0,
+      337.0
+     ],
+     [
+      700.0,
+      171.0
+     ]
+    ],
+    "refined": true,
+    "confidence": "high",
+    "desc": "Iridium flare streak"
+   }
+  ]
+ },
+ {
+  "id": "099",
+  "title": "File:ISS006-E-39637 - View of astronomical objects.jpg",
+  "license": "Public domain",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/a/a2/ISS006-E-39637_-_View_of_astronomical_objects.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "has_star_ref": false,
+  "trails": [
+   {
+    "endpoints": [
+     [
+      934.3,
+      241.7
+     ],
+     [
+      1064.2,
+      376.9
+     ]
+    ],
+    "rough_endpoints": [
+     [
+      934.0,
+      243.0
+     ],
+     [
+      1091.0,
+      406.0
+     ]
+    ],
+    "refined": true,
+    "confidence": "high",
+    "desc": "satellite streak seen from ISS"
+   }
+  ]
+ },
+ {
+  "id": "100",
+  "title": "File:ISS006-E-39638 - View of astronomical objects.jpg",
+  "license": "Public domain",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/1/15/ISS006-E-39638_-_View_of_astronomical_objects.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "has_star_ref": false,
+  "trails": [
+   {
+    "endpoints": [
+     [
+      764.8,
+      420.6
+     ],
+     [
+      909.0,
+      561.3
+     ]
+    ],
+    "rough_endpoints": [
+     [
+      749.0,
+      406.0
+     ],
+     [
+      909.0,
+      563.0
+     ]
+    ],
+    "refined": true,
+    "confidence": "high",
+    "desc": "satellite streak seen from ISS"
+   }
+  ]
+ },
+ {
+  "id": "101",
+  "title": "File:ISS006-E-39643 - View of astronomical objects.jpg",
+  "license": "Public domain",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/c/ca/ISS006-E-39643_-_View_of_astronomical_objects.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "has_star_ref": true,
+  "trails": [
+   {
+    "endpoints": [
+     [
+      446.5,
+      489.7
+     ],
+     [
+      544.1,
+      395.8
+     ]
+    ],
+    "rough_endpoints": [
+     [
+      434.0,
+      491.0
+     ],
+     [
+      543.0,
+      400.0
+     ]
+    ],
+    "refined": true,
+    "confidence": "low",
+    "desc": "faint streak in dense star field, seen from ISS"
+   }
+  ]
+ },
+ {
+  "id": "102",
+  "title": "File:Iridiumi satelliidi s\u00e4hvatus.jpg",
+  "license": "CC BY-SA 4.0",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/b/b2/Iridiumi_satelliidi_s%C3%A4hvatus.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "has_star_ref": false,
+  "trails": [
+   {
+    "endpoints": [
+     [
+      168.5,
+      267.2
+     ],
+     [
+      355.6,
+      280.0
+     ]
+    ],
+    "rough_endpoints": [
+     [
+      160.0,
+      269.0
+     ],
+     [
+      360.0,
+      280.0
+     ]
+    ],
+    "refined": true,
+    "confidence": "high",
+    "desc": "Iridium satellite streak"
+   }
+  ]
+ },
+ {
+  "id": "104",
+  "title": "File:The Milky Way and an Iridium flare over Virupaksha Temple, Hampi.jpg",
+  "license": "CC BY-SA 4.0",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/d/d3/The_Milky_Way_and_an_Iridium_flare_over_Virupaksha_Temple%2C_Hampi.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "has_star_ref": false,
+  "trails": [
+   {
+    "endpoints": [
+     [
+      910.7,
+      970.2
+     ],
+     [
+      971.6,
+      933.3
+     ]
+    ],
+    "rough_endpoints": [
+     [
+      909.0,
+      971.0
+     ],
+     [
+      977.0,
+      931.0
+     ]
+    ],
+    "refined": true,
+    "confidence": "medium",
+    "desc": "Iridium flare over Milky Way"
+   }
+  ]
+ },
+ {
+  "id": "105",
+  "title": "File:Ufo^ Super-Grobi - Flickr - TobyBaier.jpg",
+  "license": "CC BY-SA 2.0",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/8/8d/Ufo%5E_Super-Grobi_-_Flickr_-_TobyBaier.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "has_star_ref": false,
+  "trails": [
+   {
+    "endpoints": [
+     [
+      123.2,
+      302.6
+     ],
+     [
+      225.6,
+      294.5
+     ]
+    ],
+    "rough_endpoints": [
+     [
+      63.0,
+      300.0
+     ],
+     [
+      280.0,
+      289.0
+     ]
+    ],
+    "refined": true,
+    "confidence": "high",
+    "desc": "bright satellite flare streak"
+   }
+  ]
+ },
+ {
+  "id": "106",
+  "title": "File:Tiangong space station and Starlink satellites over M.B Gonnet - BugWarp.jpg",
+  "license": "CC BY 4.0",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/5/5d/Tiangong_space_station_and_Starlink_satellites_over_M.B_Gonnet_-_BugWarp.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "has_star_ref": false,
+  "trails": [
+   {
+    "endpoints": [
+     [
+      486.8,
+      14.5
+     ],
+     [
+      986.3,
+      1178.0
+     ]
+    ],
+    "rough_endpoints": [
+     [
+      486.0,
+      14.0
+     ],
+     [
+      957.0,
+      1100.0
+     ]
+    ],
+    "refined": true,
+    "confidence": "medium",
+    "desc": "Tiangong trail among star trails"
+   }
+  ]
+ },
+ {
+  "id": "107",
+  "title": "File:Tiangong space station as seen from M.B Gonnet in March 2024 - BugWarp.jpg",
+  "license": "CC BY 4.0",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/b/bb/Tiangong_space_station_as_seen_from_M.B_Gonnet_in_March_2024_-_BugWarp.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "has_star_ref": false,
+  "trails": [
+   {
+    "endpoints": [
+     [
+      373.8,
+      563.0
+     ],
+     [
+      671.7,
+      285.5
+     ]
+    ],
+    "rough_endpoints": [
+     [
+      400.0,
+      543.0
+     ],
+     [
+      680.0,
+      277.0
+     ]
+    ],
+    "refined": true,
+    "confidence": "high",
+    "desc": "Tiangong trail"
+   }
+  ]
+ },
+ {
+  "id": "108",
+  "title": "File:Tianhe CSS as seen from M.B Gonnet 02.jpg",
+  "license": "CC BY 4.0",
+  "source_url": "https://upload.wikimedia.org/wikipedia/commons/3/33/Tianhe_CSS_as_seen_from_M.B_Gonnet_02.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+  "has_star_ref": false,
+  "trails": [
+   {
+    "endpoints": [
+     [
+      628.8,
+      269.2
+     ],
+     [
+      652.9,
+      559.4
+     ]
+    ],
+    "rough_endpoints": [
+     [
+      629.0,
+      271.0
+     ],
+     [
+      657.0,
+      594.0
+     ]
+    ],
+    "refined": true,
+    "confidence": "high",
+    "desc": "Tianhe/CSS trail"
+   }
+  ]
+ }
+]
