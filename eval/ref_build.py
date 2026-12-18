@@ -27,7 +27,9 @@ W, H = img.size
 a = np.asarray(img)
 open(f'{ROOT}/frames/{i}.pgm', 'wb').write(f'P5\n{W} {H}\n255\n'.encode() + a.tobytes())
 
-out = {'id': i, 'width': W, 'height': H, 'accepted': False}
+import os as _os
+_C = json.load(open(f'{ROOT}/commons_candidates.json')) if _os.path.exists(f'{ROOT}/commons_candidates.json') else []
+out = {'id': i, 'title': _C[int(i)]['title'] if int(i) < len(_C) else None, 'width': W, 'height': H, 'accepted': False}
 cents = tetra3.get_centroids_from_image(a, sigma=3, max_area=300, filtsize=15)
 cents = np.array([[c[1], c[0]] for c in cents]) if len(cents) else np.zeros((0, 2))  # (x, y)
 out['n_centroids'] = int(len(cents))
@@ -39,6 +41,17 @@ def unit(ra, dec):
 def angdeg(a1, d1, a2, d2):
     return math.degrees(math.acos(max(-1, min(1, float(unit(a1, d1) @ unit(a2, d2))))))
 
+# tetra3 first (fast): its answer becomes a position/scale hint for astrometry.net
+t3 = tetra3.Tetra3(load_database=f'{ROOT}/tetra3_wide')
+try:
+    s3 = t3.solve_from_image(img, distortion=[-0.3, 0.1], solve_timeout=5000, pattern_checking_stars=12, sigma=3, max_area=300, filtsize=15)
+except Exception:
+    s3 = {'RA': None}
+hint_pos = hint_size = None
+if s3.get('RA') is not None:
+    hint_pos = astrometry.PositionHint(ra_deg=float(s3['RA']), dec_deg=float(s3['Dec']), radius_deg=5.0)
+    sc = float(s3['FOV']) * 3600 / W
+    hint_size = astrometry.SizeHint(lower_arcsec_per_pixel=sc * 0.8, upper_arcsec_per_pixel=sc * 1.25)
 solver = astrometry.Solver(astrometry.series_4100.index_files(cache_directory=f'{ROOT}/astrometry_cache', scales={12, 13, 14, 15, 16, 17, 18, 19}))
 best = None
 for n in (30, 50, 80):
@@ -46,8 +59,8 @@ for n in (30, 50, 80):
         break
     t = time.time()
     sol = solver.solve(stars=cents[:n].tolist(),
-                       size_hint=astrometry.SizeHint(lower_arcsec_per_pixel=8, upper_arcsec_per_pixel=400),
-                       position_hint=None,
+                       size_hint=hint_size or astrometry.SizeHint(lower_arcsec_per_pixel=8, upper_arcsec_per_pixel=400),
+                       position_hint=hint_pos,
                        solution_parameters=astrometry.SolutionParameters(sip_order=3, logodds_callback=lambda l: astrometry.Action.STOP))
     if sol.has_match():
         best = sol.best_match(); out['astrometry_s'] = time.time() - t; break
@@ -80,11 +93,6 @@ if best is not None:
     out['accepted'] = bool(len(res) >= 8 and np.median(res) <= 2.0)
 
 # cross-check with tetra3 (independent algorithm + catalog)
-t3 = tetra3.Tetra3(load_database=f'{ROOT}/tetra3_wide')
-try:
-    s3 = t3.solve_from_image(img, distortion=[-0.3, 0.1], solve_timeout=5000, pattern_checking_stars=12, sigma=3, max_area=300, filtsize=15)
-except Exception:
-    s3 = {'RA': None}
 if s3.get('RA') is not None:
     out['tetra3'] = {'ra': float(s3['RA']), 'dec': float(s3['Dec']), 'fov': float(s3['FOV']), 'matches': int(s3['Matches'])}
     if best is not None:
