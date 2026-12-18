@@ -57,11 +57,12 @@ impl Catalog {
     /// Apparent ENU unit vectors of all stars (index-aligned with self.stars) at time/observer.
     pub fn enu_vectors(&self, obs: &astro::Observer, unix: f64, refraction: bool) -> Vec<V3> {
         let jd = astro::jd_from_unix(unix);
-        let m = obs.r_enu_ecef() * astro::r_ecef_inertial(jd) * astro::precession(jd);
+        let m = obs.r_enu_ecef() * astro::r_ecef_j2000(jd);
+        let vel = astro::earth_velocity_kms(jd);
         self.stars
             .iter()
             .map(|s| {
-                let v = m * s.v_j2000;
+                let v = m * astro::aberrate(&s.v_j2000, &vel);
                 if refraction && v.z > -0.02 {
                     astro::refract(&v)
                 } else {

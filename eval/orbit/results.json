@@ -1,0 +1,194 @@
+{
+ "look": {
+  "n": 6696,
+  "sats": 558,
+  "p50_arcsec": 0.005323605600495954,
+  "p99_arcsec": 0.03557932013127233,
+  "max_arcsec": 0.13617751214921572,
+  "p99_range_m": 0.4248532150540998,
+  "max_range_m": 0.5369970126594126,
+  "ours_none": 0
+ },
+ "sunlit": {
+  "n": 6677,
+  "disagree": 0,
+  "excluded_within_5s": 19
+ },
+ "sun_el_vs_de421": {
+  "n": 6696,
+  "p99_deg": 0.005470181682485187,
+  "max_deg": 0.005498927893324179
+ },
+ "passes": {
+  "all0": {
+   "ref_passes": 10610,
+   "missed": 2,
+   "missed_examples": [
+    [
+     100521,
+     "durham",
+     0.0,
+     10.896379947662354
+    ],
+    [
+     101559,
+     "tromso",
+     0.0,
+     7.398632049560547
+    ]
+   ],
+   "extra": 0,
+   "rise_p99_s": 0.2688054299354553,
+   "rise_max_s": 0.5501449108123779,
+   "set_p99_s": 0.27495348691940313,
+   "set_max_s": 0.47049999237060547,
+   "culm_p99_s": 0.11737465858459473,
+   "culm_max_s": 0.25908780097961426,
+   "maxel_p99_deg": 0.0004762440191706232,
+   "maxel_max_deg": 0.0335087297776937,
+   "visible_flag_n": 0,
+   "visible_flag_disagree": 0,
+   "visible_flag_boundary_le5s": 0
+  },
+  "all10": {
+   "ref_passes": 7412,
+   "missed": 0,
+   "missed_examples": [],
+   "extra": 0,
+   "rise_p99_s": 0.33404548168182424,
+   "rise_max_s": 0.5343670845031738,
+   "set_p99_s": 0.33180146694183354,
+   "set_max_s": 0.5752010345458984,
+   "culm_p99_s": 0.11738224983215333,
+   "culm_max_s": 0.24885249137878418,
+   "maxel_p99_deg": 0.0006960888841318581,
+   "maxel_max_deg": 0.03355391064776825,
+   "visible_flag_n": 7412,
+   "visible_flag_disagree": 0,
+   "visible_flag_boundary_le5s": 3
+  },
+  "dark10": {
+   "ref_passes": 4478,
+   "missed": 0,
+   "missed_examples": [],
+   "extra": 0,
+   "rise_p99_s": 0.3401170301437374,
+   "rise_max_s": 0.5343670845031738,
+   "set_p99_s": 0.33923323392868043,
+   "set_max_s": 0.40751099586486816,
+   "culm_p99_s": 0.11655433177947992,
+   "culm_max_s": 0.24885249137878418,
+   "maxel_p99_deg": 0.0006981114131308166,
+   "maxel_max_deg": 0.017354370364259353,
+   "visible_flag_n": 4478,
+   "visible_flag_disagree": 0,
+   "visible_flag_boundary_le5s": 2
+  }
+ },
+ "astro": {
+  "sun_p99_deg": 0.008395951248078688,
+  "sun_max_deg": 0.0084706797313556,
+  "gmst_max_arcsec": 0.9165018939484071,
+  "n_star": 312,
+  "star_p99_arcsec_no_refr_vs_apparent": 0.9846935914977012,
+  "star_max_arcsec": 1.1198441960012568,
+  "refraction_delta_p99_arcsec_vs_skyfield_10C_1010mb": 3.8285711437019616,
+  "refr_el_max_arcsec": 3.8579831065008454
+ },
+ "robust": [
+  {
+   "case": "ISS at epoch-400 d",
+   "ok": true,
+   "result": "Some((true, 4))"
+  },
+  {
+   "case": "ISS at epoch+60 d",
+   "ok": true,
+   "result": "Some((true, 4))"
+  },
+  {
+   "case": "ISS at epoch+365 d",
+   "ok": true,
+   "result": "Some((true, 4))"
+  },
+  {
+   "case": "ISS at epoch+3650 d",
+   "ok": true,
+   "result": "Some((true, 2))"
+  },
+  {
+   "case": "decaying elements (n=17.5, bstar 0.5) +20..+30 d",
+   "ok": true,
+   "result": "Some(Some((false, 0)))"
+  },
+  {
+   "case": "load_gp_json(\"\")",
+   "ok": true,
+   "result": "Err(\"EOF while parsing a value at line 1 column 0\")"
+  },
+  {
+   "case": "load_gp_json(\"not json\")",
+   "ok": true,
+   "result": "Err(\"expected ident at line 1 column 2\")"
+  },
+  {
+   "case": "load_gp_json(\"[{\\\"OBJECT_NAME\\\":\\\"X\\\"}]\")",
+   "ok": true,
+   "result": "Ok(0)"
+  },
+  {
+   "case": "load_gp_json(\"{}\")",
+   "ok": true,
+   "result": "Err(\"invalid type: map, expected a sequence at line 1 column 0\")"
+  },
+  {
+   "case": "load_gp_json(\"[{\\\"NORAD_CAT_ID\\\":1,\\\"MEAN_MOTION\\\":-3}]\")",
+   "ok": true,
+   "result": "Ok(0)"
+  }
+ ],
+ "speed": [
+  {
+   "mode": "visible_only",
+   "n_satellites": 12891,
+   "site": "durham",
+   "total": 6852,
+   "wall_ms": 245.666459
+  },
+  {
+   "mode": "all_passes",
+   "n_satellites": 12891,
+   "site": "durham",
+   "total": 28060,
+   "wall_ms": 272.783417
+  },
+  {
+   "mode": "visible_only",
+   "n_satellites": 12891,
+   "site": "sydney",
+   "total": 5987,
+   "wall_ms": 72.51029100000001
+  },
+  {
+   "mode": "all_passes",
+   "n_satellites": 12891,
+   "site": "sydney",
+   "total": 27789,
+   "wall_ms": 274.135292
+  },
+  {
+   "mode": "visible_only",
+   "n_satellites": 12891,
+   "site": "tromso",
+   "total": 9749,
+   "wall_ms": 161.33849999999998
+  },
+  {
+   "mode": "all_passes",
+   "n_satellites": 12891,
+   "site": "tromso",
+   "total": 18199,
+   "wall_ms": 220.72204100000002
+  }
+ ]
+}
