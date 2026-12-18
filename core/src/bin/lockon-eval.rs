@@ -210,11 +210,18 @@ fn axis_angle_vec(v: &V3) -> M3 {
 fn main() {
     let only: Option<String> = std::env::args().nth(1);
     let variant = std::env::var("LOCKON_VARIANT").unwrap_or_default();
+    let titles: Vec<String> = std::fs::read_to_string(eval_dir().join("commons_candidates.json")).ok()
+        .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+        .map(|v| v.iter().map(|c| c["title"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
     let mut refs_in: Vec<Value> = Vec::new();
     let mut names: Vec<_> = std::fs::read_dir(eval_dir().join("ref")).expect("eval/ref").filter_map(|e| e.ok()).map(|e| e.path()).collect();
     names.sort();
     for p in names {
         if let Ok(v) = serde_json::from_str::<Value>(&std::fs::read_to_string(&p).unwrap()) {
+            // annotated renderings (drawn constellation lines / labels, Commons "-ann" files) are not camera frames
+            let idn: usize = v["id"].as_str().and_then(|x| x.parse().ok()).unwrap_or(usize::MAX);
+            let title = titles.get(idn).cloned().unwrap_or_default();
+            if title.contains("-ann") || title.to_lowercase().contains("annotated") { continue; }
             if v["accepted"].as_bool() == Some(true) || v["accepted"].as_f64() == Some(1.0) { refs_in.push(v); }
         }
     }

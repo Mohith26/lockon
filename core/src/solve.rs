@@ -58,6 +58,8 @@ impl Cam {
 
 #[derive(Clone, Debug)]
 pub struct SolveParams {
+    /// tracking: how far (deg) the prior may be off before tracking gives up and lost-in-space is needed
+    pub track_search_deg: f64,
     pub n_det: usize,
     pub n_cat: usize,
     pub prior_radius_deg: f64,
@@ -86,6 +88,7 @@ pub struct SolveParams {
 impl Default for SolveParams {
     fn default() -> Self {
         SolveParams {
+            track_search_deg: 2.0,
             n_det: 12,
             n_cat: 140,
             prior_radius_deg: 30.0,
@@ -633,15 +636,88 @@ fn lis_with(blobs: &[Blob], cam: &Cam, refs: &[V3], mags: &[f32], prior: &M3, p:
 pub fn track(blobs: &[Blob], cam: &Cam, refs: &[V3], mags: &[f32], prior: &M3, p: &SolveParams) -> Option<Solution> {
     let bore = prior * V3::new(0.0, 0.0, 1.0);
     let cand = cone(refs, mags, &bore, cam.half_diag_rad() + 2.0 * D2R, p.mag_limit, p.min_el_deg.min(-5.0), 2000);
-    let m = match_stars_r(blobs, cam, prior, refs, &cand, (p.verify_px * 4.0 * cam.pixel_scale_deg()).max(0.3) * D2R, p.verify_frac * 2.0, 40);
-    if m.len() < p.min_matches.max(4) {
+    let base = (p.verify_px * 4.0 * cam.pixel_scale_deg()).max(0.3);
+    let max_rms = (p.verify_px * cam.pixel_scale_deg() + p.verify_frac * cam.half_diag_rad() * R2D) * 3600.0;
+    // 1) normal window around the prior (covers ordinary frame-to-frame motion)
+    // 2) if that fails, the prior is off by more than the window (narrow lens, dropped frames, fast slew):
+    //    vote on the image-plane shift between predicted and detected stars, apply the winning shift to the
+    //    prior, then match at the normal window again. Voting needs no correspondences, so it does not
+    //    confuse neighbours the way a blindly widened nearest-neighbour window does on dense/narrow fields.
+    let attempt = |pr: &M3, need: usize| -> Option<Solution> {
+        let m = match_stars_r(blobs, cam, pr, refs, &cand, base * D2R, p.verify_frac * 2.0, 40);
+        if m.len() < need {
+            return None;
+        }
+        let (r1, _) = fit(blobs, cam, refs, &m);
+        let mut s = refine(blobs, cam, refs, &cand, &r1, p, false)?;
+        if s.matches.len() < need || s.rms_arcsec > max_rms {
+            return None;
+        }
+        s.method = "tracking";
+        Some(s)
+    };
+    let need = p.min_matches.max(4);
+    if let Some(s) = attempt(prior, need) {
+        return Some(s);
+    }
+    let search_deg = p.track_search_deg.max(base);
+    if search_deg <= base {
         return None;
     }
-    let (r1, _) = fit(blobs, cam, refs, &m);
-    let mut s = refine(blobs, cam, refs, &cand, &r1, p, false)?;
-    if s.matches.len() < p.min_matches.max(4) || s.rms_arcsec > (p.verify_px * cam.pixel_scale_deg() + p.verify_frac * cam.half_diag_rad() * R2D) * 3600.0 {
+    let scale = cam.pixel_scale_deg();
+    let rad_px = search_deg / scale;
+    let bin = (0.5 * base / scale).max(4.0);
+    let rt = prior.transpose();
+    let mut pred: Vec<(f64, f64)> = Vec::new();
+    for &i in cand.iter() {
+        if let Some((u, v)) = cam.project(&(rt * refs[i])) {
+            if cam.in_image(u, v, rad_px) {
+                pred.push((u, v));
+            }
+        }
+        if pred.len() >= 150 {
+            break;
+        }
+    }
+    let nb = blobs.len().min(60);
+    let nbin = (2.0 * rad_px / bin).ceil() as usize + 1;
+    if nbin > 2000 || pred.is_empty() || nb < need {
         return None;
     }
-    s.method = "tracking";
-    Some(s)
+    let mut votes: std::collections::HashMap<(i64, i64), u32> = std::collections::HashMap::new();
+    for b in &blobs[..nb] {
+        for &(u, v) in &pred {
+            let (du, dv) = (b.px - u, b.py - v);
+            if du.abs() > rad_px || dv.abs() > rad_px {
+                continue;
+            }
+            *votes.entry(((du / bin).floor() as i64, (dv / bin).floor() as i64)).or_insert(0) += 1;
+        }
+    }
+    // score each bin with its 3x3 neighbourhood; try the best few shifts
+    let mut scored: Vec<((i64, i64), u32)> = votes.keys().map(|&(i, j)| {
+        let mut c = 0;
+        for di in -1..=1 { for dj in -1..=1 { c += votes.get(&(i + di, j + dj)).copied().unwrap_or(0); } }
+        ((i, j), c)
+    }).collect();
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    for &((i, j), c) in scored.iter().take(3) {
+        if (c as usize) < need {
+            break;
+        }
+        let (du, dv) = ((i as f64 + 0.5) * bin, (j as f64 + 0.5) * bin);
+        let a0 = cam.ray(cam.cx, cam.cy);
+        let b0 = cam.ray(cam.cx + du, cam.cy + dv);
+        let ax = a0.cross(&b0);
+        if ax.norm() < 1e-12 {
+            continue;
+        }
+        let q = axis_angle(&ax.normalize(), ang(&a0, &b0));
+        let pr = prior * q.transpose();
+        // a recovered fix from a shifted prior must be clearly supported
+        if let Some(s) = attempt(&pr, need + 2) {
+            return Some(s);
+        }
+    }
+    None
 }
