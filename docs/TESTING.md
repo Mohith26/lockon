@@ -27,3 +27,53 @@ These are simulation results with an idealized camera model; real-sky numbers wi
 Not verified: anything on the phone (CoreMotion conventions, sensor orientation/screen overlay mapping, exposure limits of
 the 1920x1440 format, frame timestamp convention, real star detection through the iPhone ISP), the 5x telephoto in the
 field, and REASON-1 brightness.
+
+## Satellite finder (real-photo eval, Dec 17 2026, Mac only)
+
+Harness: `core/src/bin/eval_sats.rs` (`eval_sats all`, shardable with `SHARD=k/N OUT=...`, merged with
+`eval_sats merge f1 f2 ...`), report `eval/report_sats.py` -> `eval/REPORT_sats.md`, raw results
+`eval/results_sats.json`, hand labels `eval/labels_sats.json`.
+
+Backgrounds: real Wikimedia Commons night-sky photos with an accepted astrometry.net reference
+(self-validated, see eval/ref_build.py) on which Lock-On's own star ID agrees with the reference.
+7 photos qualified in the final run (pixel scale 0.0045-0.044 deg/px); 7 more accepted references were
+skipped because our lost-in-space solve from a 5 deg prior did not agree (star-ID worker's area).
+
+What changed and why (commit history on loop-sats):
+- The old engine locked after 2 consecutive frames with *any* detection near the prediction. On real
+  photos with no satellite present this false-locked in 333/350 null sequences (95%).
+  SIL `decoy_no_satellite` (planet-bright fixed decoys on the predicted track, no satellite) with the old
+  rule (`LO_NOGATE=1`): TRACK on 1390 of 1857 frames, along-track residual 1.0 deg.
+- New acquisition (`finder::Acquirer`): every candidate in the 2.5 deg window is a hypothesis "the satellite
+  sits at offset (a, c) from its prediction". A hypothesis locks only if detections keep reappearing at that
+  offset (within tol = max(3 px, 0.05 deg) of where it started) for >= 4 frames while the prediction
+  slides >= max(2 tol, 0.3 deg). Static-sky rejection: a detection that was already at the same sky
+  position (within tol) in any of the last 8 frames taken >= 2 tol of prediction travel ago is a fixed
+  object and cannot start or support a hypothesis. Without that rule a hypothesis hopped between unrelated
+  fixed blobs (25-36% false locks in dense fields).
+- Tracking window: 4 x tol (>= 0.2 deg) around prediction + smoothed offset, instead of 0.8 deg.
+
+Results (final run, 7 backgrounds):
+| test | bar | measured | n |
+|-|-|-|-|
+| null false locks, motion gate | <= 0.5% | 0 (0%; 95% upper bound ~0.9%) | 350 sequences (4 s, 4 and 15 fps, fresh noise + 0.02 deg attitude jitter per frame) |
+| null false locks, old 2-hit rule | - | 333 (95.1%) | 350 |
+| true-satellite sequences locked | >= 98% | 113/126 (89.7%) | 126 (0.3-1.5 deg/s, pred error up to 1.4 deg) |
+| ... median / bright | | 40/42, 40/42 | |
+| ... faint (p10 star flux) | | 33/42 | |
+| time to lock | - | median 0.53 s, p90 1.0 s | 113 |
+| frames tracked after lock | - | 6595/6774 (97.4%) | |
+| position error while tracked | - | median 0.0187 deg | |
+| frames on a wrong blob | - | 244 of ~6800 (3.6%), 185 of them faint | |
+| real trail photos, finder hits (pred within 1 deg) | - | 11/12 trails 10/10; 1 low-confidence faint trail (101) 3/10 | 12 photos |
+
+All 13 lock failures are on the two narrow-field backgrounds (101: 0.0115 deg/px dense ISS star field;
+011: 4.7 deg telephoto), mostly faint + fast (long, low surface-brightness streaks). On the two
+phone-like scales (0.039-0.044 deg/px) every sequence locked. Single-frame "nearest blob" injection
+recovery is 18-89% (wrong pick 11-79%): a single frame cannot tell the satellite from a faint
+uncatalogued star when the prediction is 1.5-3 deg off; that is why acquisition is now multi-frame.
+
+Limits: backgrounds are static photos with synthetic noise between frames (no real frame-to-frame
+seeing, rolling shutter, or hand shake beyond 0.02 deg); a camera-fixed artifact (hot pixel) held at a
+constant offset by perfect hand tracking would pass the gate; trail photos are long exposures, far longer
+than phone-frame streaks; the 7 backgrounds are a small sample. Nothing has run on the iPhone.

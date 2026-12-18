@@ -29,6 +29,12 @@ fn perturb(b: &V3, deg: f64, rng: &mut Rng) -> V3 {
     let phi = rng.uniform() * 2.0 * std::f64::consts::PI;
     axis_angle(&(p1 * phi.cos() + p2 * phi.sin()), deg * D2R) * b
 }
+/// add fresh gaussian read/shot noise (the photo already contains one noise realisation; this models the next frame)
+fn add_noise(img: &mut [u8], sigma: f64, rng: &mut Rng) {
+    for p in img.iter_mut() {
+        *p = (*p as f64 + sigma * 0.7 * rng.gauss()).round().clamp(0.0, 255.0) as u8;
+    }
+}
 fn pct(v: &mut [f64], p: f64) -> f64 {
     if v.is_empty() { return f64::NAN; }
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -77,11 +83,27 @@ fn main() {
     let cx = Ctx { refs, mags, bright, dp: DetectParams::default(), sp: SolveParams { min_el_deg: -90.0, ..SolveParams::default() } };
     let mut rng = Rng::new(20261217);
     let mut out = json!({});
+    if which == "merge" {
+        let mut imgs = Vec::new();
+        let mut photos = Value::Null;
+        for f in std::env::args().skip(2) {
+            let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+            imgs.extend(v["images"].as_array().cloned().unwrap_or_default());
+            if !v["photos"].is_null() { photos = v["photos"].clone(); }
+        }
+        out["images"] = Value::Array(imgs);
+        out["photos"] = photos;
+        summarize(&out);
+        std::fs::write(eval_dir().join("results_sats.json"), serde_json::to_string(&out).unwrap()).unwrap();
+        return;
+    }
     if which == "all" || which == "inject" || which == "null" || which == "seq" {
         let mut names: Vec<_> = std::fs::read_dir(eval_dir().join("ref")).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).collect();
         names.sort();
         let mut per = Vec::new();
-        for p in names {
+        let shard: Option<(usize, usize)> = std::env::var("SHARD").ok().and_then(|x| { let v: Vec<usize> = x.split('/').filter_map(|y| y.parse().ok()).collect(); if v.len() == 2 { Some((v[0], v[1])) } else { None } });
+        for (pi, p) in names.into_iter().enumerate() {
+            if let Some((k, n)) = shard { if pi % n != k { continue; } }
             let Ok(r) = serde_json::from_str::<Value>(&std::fs::read_to_string(&p).unwrap()) else { continue };
             let acc = r["accepted"].as_bool().unwrap_or(r["accepted"].as_f64().unwrap_or(0.0) > 0.0); if !acc { continue; }
             if let Some(v) = run_image(&r, &cx, &mut rng, &which) { per.push(v); }
@@ -92,7 +114,7 @@ fn main() {
         out["photos"] = photos(&cx);
     }
     summarize(&out);
-    let f = eval_dir().join("results_sats.json");
+    let f = match std::env::var("OUT") { Ok(o) => PathBuf::from(o), Err(_) => eval_dir().join("results_sats.json") };
     std::fs::write(&f, serde_json::to_string(&out).unwrap()).unwrap();
     eprintln!("wrote {}", f.display());
 }
@@ -122,6 +144,7 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
     let sigma = (pct(&mut fw, 0.5) / 2.3548).clamp(0.6, 4.0);
     let levels = [("faint_p10", pct(&mut fl.clone(), 0.10)), ("median", pct(&mut fl.clone(), 0.5)), ("bright_p90", pct(&mut fl, 0.9))];
     let tol = gate_tol_deg(&cam);
+    let track_r: f64 = std::env::var("TRACK_R").ok().and_then(|x| x.parse().ok()).unwrap_or((4.0 * tol).max(0.2));
     let fp = FindParams { radius_deg: 2.5, star_exclusion_deg: 0.12 };
     let mut res = json!({"id": id, "w": w, "h": h, "scale_deg_px": scale, "n_blobs": blobs.len(), "n_matched": matched.len(), "noise": st.noise, "background": st.background,
         "psf_sigma": sigma, "levels": levels.iter().map(|(n, f)| json!([n, f])).collect::<Vec<_>>(), "gate_tol_deg": tol});
@@ -174,7 +197,8 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
         let mut seqs = Vec::new();
         // decoy targets: unmatched bright blobs (planets/uncatalogued/noise) and matched stars
         let unmatched: Vec<usize> = (0..blobs.len()).filter(|i| !matched.contains(i)).take(30).collect();
-        for k in 0..30 {
+        let n_null: usize = std::env::var("N_NULL").ok().and_then(|x| x.parse().ok()).unwrap_or(12);
+        for k in 0..n_null {
             for &fps in &[4.0, 15.0] {
                 let rate = 0.3 + 1.2 * rng.uniform();
                 // prediction start: random, near an unmatched blob, or near a matched star
@@ -190,11 +214,17 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
                 mv0 = (mv0 - p * mv0.dot(&p)).normalize();
                 let (p1, m1) = advance(&p, &mv0, -1.5 * rng.uniform());
                 p = p1; let mut mv = m1;
-                let all_dirs: Vec<V3> = blobs.iter().map(|b| att * cam.ray(b.px, b.py)).collect();
                 let (mut acq, mut acq_ng, mut picks, mut locked_at, mut locked_ng) = (Acquirer::default(), Acquirer::default(), 0, None::<f64>, false);
                 let dt = 1.0 / fps;
-                let n = (6.0 * fps) as usize;
+                let n = (4.0 * fps) as usize;
                 for i in 0..n {
+                    // fresh sensor noise each frame (detections flicker, centroids jitter) + 0.02 deg attitude error
+                    let mut im2 = img.clone();
+                    add_noise(&mut im2, st.noise.max(1.0), rng);
+                    let (blobs, _) = detect::detect(&im2, w, h, w, &cx.dp);
+                    let att = axis_angle(&perturb(&V3::new(0.0, 0.0, 1.0), 90.0, rng), 0.02 * D2R) * att;
+                    let matched: Vec<usize> = solve::track(&blobs, &cam, &cx.refs, &cx.mags, &att, &cx.sp).map(|s| s.matches.iter().map(|m| m.0).collect()).unwrap_or_default();
+                    let all_dirs: Vec<V3> = blobs.iter().map(|b| att * cam.ray(b.px, b.py)).collect();
                     let cands = candidates(&blobs, &cam, &att, &p, &matched, &cx.bright, &fp);
                     if !cands.is_empty() { picks += 1; }
                     let offs: Vec<(usize, f64, f64, V3)> = cands.iter().map(|&bi| { let o = att * cam.ray(blobs[bi].px, blobs[bi].py); let (a, c) = offsets(&o, &p, &mv); (bi, a, c, o) }).collect();
@@ -209,9 +239,11 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
         }
         res["null"] = Value::Array(nulls);
         // true-satellite sequences on this background
-        let fl_med = levels[1].1;
-        for k in 0..12 {
+
+        let n_seq: usize = std::env::var("N_SEQ").ok().and_then(|x| x.parse().ok()).unwrap_or(6);
+        for k in 0..n_seq {
             let fps: f64 = [4.0, 8.0, 15.0][k % 3];
+            let (lvl_name, fl_med) = levels[(k / 3) % 3];
             let rate = 0.3 + 1.2 * rng.uniform();
             let dt = 1.0 / fps;
             let exposure: f64 = (dt * 0.9_f64).min(0.25);
@@ -222,9 +254,11 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
             mv = (mv - sat * mv.dot(&sat)).normalize();
             // constant prediction error (orbit/clock): along + cross, up to 1.5 deg
             let (pa, pc) = ((rng.uniform() - 0.5) * 2.0, (rng.uniform() - 0.5) * 2.0);
-            let n = (10.0 * fps) as usize;
+            let n = (8.0 * fps) as usize;
             let (mut acq, mut lock_t, mut tracked, mut errs, mut wrong) = (Acquirer::default(), None::<f64>, 0, Vec::new(), 0);
             let mut offset: Option<(f64, f64)> = None;
+            let mut frames_after = 0usize;
+            let noise = st.noise.max(1.0);
             for i in 0..n {
                 // attitude jitter 0.02 deg
                 let jit = axis_angle(&perturb(&V3::new(0.0, 0.0, 1.0), 90.0, rng), 0.02 * D2R);
@@ -236,6 +270,7 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
                 let mc = att_f.transpose() * mv;
                 let len = rate * exposure / scale;
                 let mut im2 = img.clone();
+                add_noise(&mut im2, noise, rng);
                 add_streak(&mut im2, w, h, su, sv, len, mc.y.atan2(mc.x), fl_med, sigma);
                 let (b2, _) = detect::detect(&im2, w, h, w, &cx.dp);
                 let s2 = solve::track(&b2, &cam, &cx.refs, &cx.mags, &att_f, &cx.sp);
@@ -254,7 +289,8 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
                         if !ok { wrong += 1; }
                     }
                 } else {
-                    let fpp = FindParams { radius_deg: 0.8, ..fp.clone() };
+                    frames_after += 1;
+                    let fpp = FindParams { radius_deg: track_r, ..fp.clone() };
                     if let Some(bi) = find_target(&b2, &cam, &a2, &exp, &mv, &m2, &cx.bright, &fpp) {
                         let ok = (b2[bi].px - su).hypot(b2[bi].py - sv) < 3.0 + len / 2.0;
                         let (a, c) = offsets(&(a2 * cam.ray(b2[bi].px, b2[bi].py)), &pred, &mv);
@@ -268,8 +304,7 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
                 let (s_n, m_n) = advance(&sat, &mv, rate * dt); sat = s_n; mv = m_n;
                 let _ = i;
             }
-            let frames_after = lock_t.map(|t| n - (t * fps).round() as usize - 1).unwrap_or(0);
-            seqs.push(json!({"fps": fps, "rate": rate, "pred_err": [pa, pc], "lock_t": lock_t, "tracked": tracked, "frames_after_lock": frames_after,
+            seqs.push(json!({"level": lvl_name, "fps": fps, "rate": rate, "pred_err": [pa, pc], "lock_t": lock_t, "tracked": tracked, "frames_after_lock": frames_after,
                 "median_err_deg": pct(&mut errs, 0.5), "wrong_frames": wrong}));
         }
         res["seq"] = Value::Array(seqs);
@@ -350,6 +385,12 @@ fn summarize(out: &Value) {
     let (tr, fa): (usize, usize) = locked.iter().fold((0, 0), |a, s| (a.0 + s["tracked"].as_u64().unwrap() as usize, a.1 + s["frames_after_lock"].as_u64().unwrap() as usize));
     let wrong: usize = seqs.iter().map(|s| s["wrong_frames"].as_u64().unwrap_or(0) as usize).sum();
     let mut me: Vec<f64> = locked.iter().filter_map(|s| s["median_err_deg"].as_f64()).filter(|x| x.is_finite()).collect();
+    for lv in ["faint_p10", "median", "bright_p90"] {
+        let s: Vec<&Value> = seqs.iter().filter(|x| x["level"] == lv).collect();
+        let l = s.iter().filter(|x| !x["lock_t"].is_null()).count();
+        let (t, f) = s.iter().fold((0, 0), |a, x| (a.0 + x["tracked"].as_u64().unwrap_or(0), a.1 + x["frames_after_lock"].as_u64().unwrap_or(0)));
+        println!("   SEQ {lv:<10} n {:>3} locked {:>3}  tracked after lock {}/{}  wrong {}", s.len(), l, t, f, s.iter().map(|x| x["wrong_frames"].as_u64().unwrap_or(0)).sum::<u64>());
+    }
     println!("SEQ true-satellite sequences {}  locked {} ({:.1}%)  time-to-lock median {:.2}s p90 {:.2}s  tracked {}/{} frames after lock ({:.1}%)  median err {:.4} deg  wrong-blob frames {}",
         seqs.len(), locked.len(), 100.0 * locked.len() as f64 / seqs.len().max(1) as f64, pct(&mut lt.clone(), 0.5), pct(&mut lt, 0.9), tr, fa, 100.0 * tr as f64 / fa.max(1) as f64, pct(&mut me, 0.5), wrong);
 }

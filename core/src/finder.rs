@@ -126,6 +126,9 @@ pub fn candidates(blobs: &[Blob], cam: &Cam, att: &M3, exp_dir: &V3, matched: &[
         .collect()
 }
 
+/// minimum prediction travel (deg) before an acquisition hypothesis can lock
+pub const MIN_BASELINE_DEG: f64 = 0.3;
+
 #[derive(Clone, Debug)]
 struct Hyp {
     a0: f64,
@@ -168,9 +171,11 @@ impl Acquirer {
     pub fn update(&mut self, cands: &[(usize, f64, f64, V3)], all_dirs: &[V3], pred_dir: &V3, tol: f64, sep_factor: f64, max_miss: u64) -> Option<(usize, f64, f64)> {
         self.frame += 1;
         let f = self.frame;
-        let static_r = 0.5 * tol * D2R;
-        let past = self.hist.iter().rev().find(|(p, _)| ang(p, pred_dir) * R2D >= 2.0 * tol);
-        let is_static: Vec<bool> = cands.iter().map(|c| past.map(|(_, dirs)| dirs.iter().any(|d| ang(d, &c.3) < static_r)).unwrap_or(false)).collect();
+        // fixed objects flicker (noise, the detector's blob cap) and centroids jitter (attitude error), so test
+        // against the union of up to 8 earlier frames from which the prediction has moved >= 2 tol, radius tol
+        let static_r = tol * D2R;
+        let past: Vec<&Vec<V3>> = self.hist.iter().rev().filter(|(p, _)| ang(p, pred_dir) * R2D >= 2.0 * tol).take(8).map(|(_, d)| d).collect();
+        let is_static: Vec<bool> = cands.iter().map(|c| past.iter().any(|dirs| dirs.iter().any(|d| ang(d, &c.3) < static_r))).collect();
         // keep detections near the search region only (bounded memory)
         let keep_r = 6.0 * D2R;
         self.hist.push_back((*pred_dir, all_dirs.iter().filter(|d| ang(d, pred_dir) < keep_r).copied().collect()));
@@ -209,7 +214,9 @@ impl Acquirer {
             h.hits += 1;
             h.last_frame = f;
             let moved = ang(&h.p0, pred_dir) * R2D;
-            if moved >= sep_factor * tol && h.hits >= 2 {
+            // baseline: the prediction must have slid >= sep x tol AND >= 0.3 deg, with >= 4 consistent detections;
+            // a chance chain of unrelated fixed blobs lining up with the moving prediction gets geometrically rarer
+            if moved >= (sep_factor * tol).max(MIN_BASELINE_DEG) && h.hits >= 4 {
                 let score = a.hypot(c);
                 if passed.map(|p| score < p.3).unwrap_or(true) {
                     passed = Some((bi, d_anchor, moved, score));

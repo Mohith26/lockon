@@ -84,7 +84,7 @@ impl Default for Config {
             solve_fit_k1: true,
             refraction: true,
             search_radius_deg: 2.5,
-            track_radius_deg: 0.8,
+            track_radius_deg: 0.0,
             compass_search_radius_deg: 10.0,
             lost_after: 4,
             star_exclusion_deg: 0.12,
@@ -679,7 +679,10 @@ impl Engine {
         if let (true, Some((a, c))) = (tracking, self.offset) {
             exp_dir = (pred_dir + m_hat * (a * D2R) + c_hat * (c * D2R)).normalize();
         }
-        let radius_deg = if tracking { self.cfg.track_radius_deg } else { self.cfg.search_radius_deg };
+        // tracking window: the smoothed offset already follows the satellite, so a tight window (4 x gate tol,
+        // >= 0.2 deg) keeps a nearby star from being picked up when the satellite fades for a frame
+        let track_r = if self.cfg.track_radius_deg > 0.0 { self.cfg.track_radius_deg } else { (4.0 * gate_tol_deg(cam)).max(0.2) };
+        let radius_deg = if tracking { track_r } else { self.cfg.search_radius_deg };
         out["search_radius_px"] = json!(r3(radius_deg / cam.pixel_scale_deg()));
         let stars_ref: Vec<V3> = refs.iter().zip(self.mags.iter()).take_while(|(_, m)| **m <= 6.5).map(|(v, _)| *v).collect();
         let fp = FindParams { radius_deg, star_exclusion_deg: self.cfg.star_exclusion_deg };
