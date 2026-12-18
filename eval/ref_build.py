@@ -7,7 +7,7 @@ Star centroids come from tetra3's extractor, not from Lock-On's detector.
 A reference is ACCEPTED only if it validates itself: catalog stars projected through the fitted WCS
 land on extracted centroids (>= 8 stars within 3 px, median residual <= 2.0 px).
 
-usage: reference.py NNN   -> writes eval/ref/NNN.json
+usage: ref_build.py NNN   -> writes eval/ref/NNN.json
 """
 import json, math, sys, time
 import numpy as np

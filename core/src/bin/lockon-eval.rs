@@ -8,8 +8,7 @@
 //!   streaks - detections on real satellite-trail photos (for visual review)
 //! Writes eval/results.json; eval/report.py renders REPORT.md and overlays.
 use lockon_core::catalog::Catalog;
-use lockon_core::detect::{self, Blob, DetectParams};
-use lockon_core::finder::{find_target, FindParams};
+use lockon_core::detect::{self, DetectParams};
 use lockon_core::mathx::*;
 use lockon_core::sim::{read_pgm, Rng};
 use lockon_core::solve::{self, Cam, SolveParams};
@@ -19,6 +18,9 @@ use std::time::Instant;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+fn eval_dir() -> PathBuf {
+    std::env::var("LOCKON_EVAL").map(PathBuf::from).unwrap_or(root().join("eval"))
 }
 
 fn radec(ra: f64, dec: f64) -> V3 {
@@ -85,183 +87,114 @@ fn pct(v: &mut [f64], p: f64) -> f64 {
     v[((v.len() - 1) as f64 * p).round() as usize]
 }
 
+
 fn main() {
     let only: Option<String> = std::env::args().nth(1);
-    let manifest: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(root().join("eval/manifest.json")).expect("eval/manifest.json")).unwrap();
+    let mut refs_in: Vec<Value> = Vec::new();
+    let mut names: Vec<_> = std::fs::read_dir(eval_dir().join("ref")).expect("eval/ref").filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    names.sort();
+    for p in names {
+        if let Ok(v) = serde_json::from_str::<Value>(&std::fs::read_to_string(&p).unwrap()) {
+            if v["accepted"].as_bool() == Some(true) { refs_in.push(v); }
+        }
+    }
     let cat = Catalog::from_bytes(&std::fs::read(root().join("data/catalog.bin")).unwrap());
     let refs: Vec<V3> = cat.stars.iter().map(|s| s.v_j2000).collect();
     let mags: Vec<f32> = cat.stars.iter().map(|s| s.mag).collect();
-    let stars_bright: Vec<V3> = refs.iter().zip(mags.iter()).take_while(|(_, m)| **m <= 6.5).map(|(v, _)| *v).collect();
     let dp = DetectParams::default();
     let sp = SolveParams { min_el_deg: -90.0, ..SolveParams::default() };
     let mut rng = Rng::new(2026);
     let mut out = Vec::new();
-    for m in &manifest {
-        let id = m["id"].as_str().unwrap().to_string();
-        if let Some(o) = &only {
-            if o != &id && o != m["kind"].as_str().unwrap_or("") {
-                continue;
-            }
-        }
-        let Some((w, h, img)) = read_pgm(&root().join("eval").join(m["pgm"].as_str().unwrap())) else { continue };
+    for r in &refs_in {
+        let id = r["id"].as_str().unwrap().to_string();
+        if let Some(o) = &only { if o != &id { continue; } }
+        let Some((w, h, img)) = read_pgm(&eval_dir().join(format!("frames/{id}.pgm"))) else { continue };
         let t = Instant::now();
         let (blobs, st) = detect::detect(&img, w, h, w, &dp);
         let det_ms = t.elapsed().as_secs_f64() * 1000.0;
-        let mut res = json!({"id": id, "kind": m["kind"], "title": m["title"], "w": w, "h": h, "n_blobs": blobs.len(),
-            "background": st.background, "noise": st.noise, "detect_ms": det_ms,
-            "blobs": blobs.iter().take(80).map(|b| json!([round_to(b.px,2), round_to(b.py,2), round_to(b.flux,1), round_to(b.fwhm,2), round_to(b.elong,2)])).collect::<Vec<_>>()});
-        let r = &m["ref"];
-        if r.is_null() {
-            // no reference: still try to solve with a blind-ish prior over several FOV guesses (phone 1x ~ 65-75 deg)
-            res["ref"] = Value::Null;
-            out.push(res);
-            println!("{id} [{}] no reference solution; {} blobs", m["kind"].as_str().unwrap_or(""), blobs.len());
-            continue;
-        }
+        let scale = r["scale_deg_px"].as_f64().unwrap();
         let fov = r["fov_x_deg"].as_f64().unwrap();
+        let fx = R2D / scale;
         let bore_ref = radec(r["ra"].as_f64().unwrap(), r["dec"].as_f64().unwrap());
-        let fx = (w as f64 / 2.0) / (fov / 2.0 * D2R).tan();
-        let scale_deg = R2D / fx;
-        let tol_deg = (4.0 * scale_deg).max(0.1);
-        // ---- detect recall vs tetra3-matched stars
-        let rs = r["stars"].as_array().cloned().unwrap_or_default();
-        let found = rs.iter().filter(|s| {
-            let (x, y) = (s["x"].as_f64().unwrap(), s["y"].as_f64().unwrap());
-            blobs.iter().any(|b| (b.px - x).hypot(b.py - y) < 3.0)
-        }).count();
-        res["detect"] = json!({"ref_stars": rs.len(), "found": found, "recall": if rs.is_empty() { Value::Null } else { json!(found as f64 / rs.len() as f64) }});
-        // ---- lost in space
+        let tol_deg = (3.0 * scale).max(0.1);
+        // ---- detection recall: reference stars that tetra3's extractor also saw (centroid_px != null)
+        let rs: Vec<&Value> = r["stars"].as_array().unwrap().iter().filter(|s| !s["centroid_px"].is_null()).collect();
+        let mut by_mag = [(0usize, 0usize); 4]; // <2, 2-3.5, 3.5-5, >5
+        let mut found = 0;
+        for s in &rs {
+            let (x, y, m) = (s["x"].as_f64().unwrap(), s["y"].as_f64().unwrap(), s["mag"].as_f64().unwrap());
+            let k = if m < 2.0 { 0 } else if m < 3.5 { 1 } else if m < 5.0 { 2 } else { 3 };
+            by_mag[k].0 += 1;
+            if blobs.iter().any(|b| (b.px - x).hypot(b.py - y) < 3.0) { found += 1; by_mag[k].1 += 1; }
+        }
+        // ---- lost in space with compass-grade priors
         let mut lis = Vec::new();
-        let mut good_att: Option<(M3, f64)> = None;
+        let mut good: Option<(M3, f64)> = None;
         for &off in &[5.0, 15.0, 25.0] {
             for trial in 0..3 {
-                let fov_err = 1.0 + (rng.uniform() - 0.5) * 0.02;
-                let cam = Cam { fx: fx * fov_err, fy: fx * fov_err, cx: w as f64 / 2.0, cy: h as f64 / 2.0, w: w as f64, h: h as f64, k1: 0.0 };
+                let fe = 1.0 + (rng.uniform() - 0.5) * 0.04; // +/-2% focal length uncertainty
+                let cam = Cam { fx: fx * fe, fy: fx * fe, cx: w as f64 / 2.0, cy: h as f64 / 2.0, w: w as f64, h: h as f64, k1: 0.0 };
                 let prior = att_from_bore(&perturb(&bore_ref, off, &mut rng), rng.uniform() * 6.28);
                 let p = SolveParams { prior_radius_deg: off.max(10.0) + 5.0, ..sp.clone() };
                 let t = Instant::now();
                 let s = solve::lost_in_space(&blobs, &cam, &refs, &mags, &prior, &p);
                 let ms = t.elapsed().as_secs_f64() * 1000.0;
-                let (ok, err, nm, rms) = match &s {
+                let (res, err, nm, rms) = match &s {
                     Some(s) => {
                         let e = ang(&(s.r * V3::new(0.0, 0.0, 1.0)), &bore_ref) * R2D;
-                        if e < tol_deg && good_att.is_none() {
-                            good_att = Some((s.r, s.k1));
-                        }
+                        if e < tol_deg && good.is_none() { good = Some((s.r, s.k1)); }
                         (if e < tol_deg { "correct" } else { "WRONG" }, e, s.matches.len(), s.rms_arcsec)
                     }
                     None => ("unsolved", f64::NAN, 0, f64::NAN),
                 };
-                lis.push(json!({"prior_off_deg": off, "trial": trial, "result": ok, "err_deg": err, "matched": nm, "rms_arcsec": rms, "ms": ms}));
+                lis.push(json!({"prior_off_deg": off, "trial": trial, "result": res, "err_deg": err, "matched": nm, "rms_arcsec": rms, "ms": ms}));
             }
         }
-        res["lis"] = Value::Array(lis.clone());
-        // ---- tracking re-solve
-        if let Some((att, k1)) = good_att {
+        // ---- whole-field accuracy of our solution: project every reference star, pixel residual
+        let mut field = Value::Null;
+        let mut track = Vec::new();
+        if let Some((att, k1)) = good {
             let cam = Cam { fx, fy: fx, cx: w as f64 / 2.0, cy: h as f64 / 2.0, w: w as f64, h: h as f64, k1 };
-            let mut tr = Vec::new();
+            let mut rp: Vec<f64> = Vec::new();
+            for s in r["stars"].as_array().unwrap() {
+                let v = radec(s["ra"].as_f64().unwrap(), s["dec"].as_f64().unwrap());
+                if let Some((u, vv)) = cam.project(&(att.transpose() * v)) {
+                    rp.push((u - s["x"].as_f64().unwrap()).hypot(vv - s["y"].as_f64().unwrap()));
+                }
+            }
+            let n = rp.len();
+            field = json!({"n": n, "median_px": pct(&mut rp.clone(), 0.5), "p90_px": pct(&mut rp, 0.9), "scale_deg_px": scale});
             for _ in 0..5 {
                 let prior = axis_angle(&perturb(&V3::new(0.0, 0.0, 1.0), 90.0, &mut rng), 0.5 * D2R) * att;
                 let t = Instant::now();
                 let s = solve::track(&blobs, &cam, &refs, &mags, &prior, &sp);
                 let ms = t.elapsed().as_secs_f64() * 1000.0;
-                tr.push(match s {
-                    Some(s) => json!({"ok": true, "err_deg": ang(&(s.r * V3::new(0.0,0.0,1.0)), &(att * V3::new(0.0,0.0,1.0))) * R2D, "matched": s.matches.len(), "ms": ms}),
+                track.push(match s {
+                    Some(s) => json!({"ok": ang(&(s.r * V3::new(0.0,0.0,1.0)), &(att * V3::new(0.0,0.0,1.0))) * R2D < 0.05, "matched": s.matches.len(), "ms": ms}),
                     None => json!({"ok": false, "ms": ms}),
                 });
             }
-            res["track"] = Value::Array(tr);
-            // ---- satellite injection-recovery on this real background
-            let sol = solve::track(&blobs, &cam, &refs, &mags, &att, &sp);
-            let matched_fluxes: Vec<f64> = sol.as_ref().map(|s| s.matches.iter().map(|&(b, _)| blobs[b].flux).collect()).unwrap_or_default();
-            let mut fw: Vec<f64> = sol.as_ref().map(|s| s.matches.iter().map(|&(b, _)| blobs[b].fwhm).collect()).unwrap_or_default();
-            let sigma = (pct(&mut fw, 0.5) / 2.3548).clamp(0.6, 4.0);
-            let mut fl = matched_fluxes.clone();
-            let levels = [("faint_p10", pct(&mut fl, 0.10)), ("median", pct(&mut fl, 0.5)), ("bright_p90", pct(&mut fl, 0.9))];
-            let mut inj = Vec::new();
-            let fp = FindParams { radius_deg: 2.5, star_exclusion_deg: 0.12 };
-            for (lvl, flux) in levels.iter() {
-                if !flux.is_finite() {
-                    continue;
-                }
-                for &len in &[0.0, 8.0, 20.0] {
-                    for _ in 0..6 {
-                        // location away from existing detections
-                        let (mut cx, mut cy);
-                        let mut tries = 0;
-                        loop {
-                            cx = w as f64 * (0.1 + 0.8 * rng.uniform());
-                            cy = h as f64 * (0.1 + 0.8 * rng.uniform());
-                            tries += 1;
-                            if tries > 50 || !blobs.iter().any(|b| (b.px - cx).hypot(b.py - cy) < 8.0) {
-                                break;
-                            }
-                        }
-                        let theta = rng.uniform() * std::f64::consts::PI;
-                        let mut im2 = img.clone();
-                        add_streak(&mut im2, w, h, cx, cy, len, theta, *flux, sigma);
-                        let (b2, _) = detect::detect(&im2, w, h, w, &dp);
-                        let s2 = solve::track(&b2, &cam, &refs, &mags, &att, &sp);
-                        let a2 = s2.as_ref().map(|s| s.r).unwrap_or(att);
-                        let matched: Vec<usize> = s2.as_ref().map(|s| s.matches.iter().map(|m| m.0).collect()).unwrap_or_default();
-                        let truth_dir = a2 * cam.ray(cx, cy);
-                        let pred_err = 1.5 * rng.uniform();
-                        let exp_dir = perturb(&truth_dir, pred_err, &mut rng);
-                        let mcam = V3::new(theta.cos(), theta.sin(), 0.0);
-                        let mut motion = a2 * mcam;
-                        motion -= truth_dir * motion.dot(&truth_dir);
-                        let motion = if len > 0.0 { motion.normalize() } else { V3::zeros() };
-                        let detected = b2.iter().any(|b| (b.px - cx).hypot(b.py - cy) < 3.0);
-                        let pick = find_target(&b2, &cam, &a2, &exp_dir, &motion, &matched, &stars_bright, &fp);
-                        let outcome = match pick {
-                            Some(i) if (b2[i].px - cx).hypot(b2[i].py - cy) < 3.0 => "recovered",
-                            Some(_) => "wrong_pick",
-                            None if detected => "detected_not_picked",
-                            None => "not_detected",
-                        };
-                        inj.push(json!({"level": lvl, "len_px": len, "pred_err_deg": pred_err, "outcome": outcome}));
-                    }
-                }
-            }
-            // null trials: no satellite; does the finder pick something? and does the 2-frame motion gate reject it?
-            let mut nulls = Vec::new();
-            let matched: Vec<usize> = sol.as_ref().map(|s| s.matches.iter().map(|m| m.0).collect()).unwrap_or_default();
-            for _ in 0..20 {
-                let (cx, cy) = (w as f64 * (0.15 + 0.7 * rng.uniform()), h as f64 * (0.15 + 0.7 * rng.uniform()));
-                let exp1 = att * cam.ray(cx, cy);
-                let theta = rng.uniform() * std::f64::consts::PI;
-                let mut mv = att * V3::new(theta.cos(), theta.sin(), 0.0);
-                mv -= exp1 * mv.dot(&exp1);
-                let mv = mv.normalize();
-                let pick1 = find_target(&blobs, &cam, &att, &exp1, &mv, &matched, &stars_bright, &fp);
-                // frame 2: prediction moved 0.125 deg along track (0.5 deg/s x 0.25 s); a fixed object does not move
-                let exp2 = axis_angle(&exp1.cross(&mv), 0.125 * D2R) * exp1;
-                let pick2 = find_target(&blobs, &cam, &att, &exp2, &mv, &matched, &stars_bright, &fp);
-                let gated = match (pick1, pick2) {
-                    (Some(a), Some(b)) if a == b => {
-                        let o = att * cam.ray(blobs[a].px, blobs[a].py);
-                        let off1 = ang(&o, &exp1) * R2D;
-                        let off2 = ang(&o, &exp2) * R2D;
-                        // offset vectors differ by the prediction motion -> rejected if change > gate
-                        let d_off = ang(&exp1, &exp2) * R2D; // = 0.125 for a static false object
-                        let _ = (off1, off2);
-                        d_off < 0.06
-                    }
-                    (Some(_), Some(_)) => false,
-                    _ => false,
-                };
-                nulls.push(json!({"pick": pick1.is_some(), "survives_motion_gate": gated}));
-            }
-            res["inject"] = Value::Array(inj);
-            res["null"] = Value::Array(nulls);
         }
-        let (ra_s, dec_s) = good_att.map(|(a, _)| to_radec(&(a * V3::new(0.0, 0.0, 1.0)))).unwrap_or((f64::NAN, f64::NAN));
-        res["ref"] = json!({"solver": r["solver"], "fov": fov, "ra": r["ra"], "dec": r["dec"], "matches": r["matches"], "ours_ra": ra_s, "ours_dec": dec_s, "tol_deg": tol_deg});
         let n_ok = lis.iter().filter(|x| x["result"] == "correct").count();
         let n_wrong = lis.iter().filter(|x| x["result"] == "WRONG").count();
-        println!("{id} [{}] fov {:5.1} blobs {:>3} recall {}/{}  LIS correct {}/9 wrong {}  {}", m["kind"].as_str().unwrap_or(""), fov, blobs.len(), found, rs.len(), n_ok, n_wrong, m["title"].as_str().unwrap_or("").chars().take(50).collect::<String>());
-        out.push(res);
+        let n_tr = track.iter().filter(|x| x["ok"] == true).count();
+        println!("{id} fov {:5.1} blobs {:>4} recall {:>3}/{:<3} [<2:{}/{} 2-3.5:{}/{} 3.5-5:{}/{} >5:{}/{}]  LIS {}/9 wrong {}  track {}/{}  field med {:.2}px  {:.0}ms",
+            fov, blobs.len(), found, rs.len(), by_mag[0].1, by_mag[0].0, by_mag[1].1, by_mag[1].0, by_mag[2].1, by_mag[2].0, by_mag[3].1, by_mag[3].0,
+            n_ok, n_wrong, n_tr, track.len(), field["median_px"].as_f64().unwrap_or(f64::NAN), det_ms);
+        out.push(json!({"id": id, "w": w, "h": h, "fov": fov, "scale_deg_px": scale, "n_blobs": blobs.len(), "background": st.background, "noise": st.noise, "detect_ms": det_ms,
+            "detect": {"ref_stars": rs.len(), "found": found, "by_mag": by_mag.iter().map(|(n, f)| json!([n, f])).collect::<Vec<_>>()},
+            "lis": lis, "track": track, "field": field,
+            "blobs": blobs.iter().take(150).map(|b| json!([round_to(b.px,2), round_to(b.py,2), round_to(b.flux,1), round_to(b.fwhm,2), round_to(b.elong,2)])).collect::<Vec<_>>()}));
     }
-    std::fs::write(root().join("eval/results.json"), serde_json::to_string(&out).unwrap()).unwrap();
-    eprintln!("wrote eval/results.json ({} images)", out.len());
+    // summary
+    let n = out.len();
+    let tot = |f: &dyn Fn(&Value) -> usize| out.iter().map(|o| f(o)).sum::<usize>();
+    let lis_ok = tot(&|o| o["lis"].as_array().unwrap().iter().filter(|x| x["result"] == "correct").count());
+    let lis_wrong = tot(&|o| o["lis"].as_array().unwrap().iter().filter(|x| x["result"] == "WRONG").count());
+    let lis_n = tot(&|o| o["lis"].as_array().unwrap().len());
+    let rf = tot(&|o| o["detect"]["found"].as_u64().unwrap() as usize);
+    let rn = tot(&|o| o["detect"]["ref_stars"].as_u64().unwrap() as usize);
+    let imgs_solved = out.iter().filter(|o| o["lis"].as_array().unwrap().iter().any(|x| x["result"] == "correct")).count();
+    println!("SUMMARY images {n}  any-solve {imgs_solved}/{n}  LIS trials correct {lis_ok}/{lis_n} WRONG {lis_wrong}  detect recall {rf}/{rn} = {:.1}%", 100.0 * rf as f64 / rn.max(1) as f64);
+    std::fs::write(eval_dir().join("results_stars.json"), serde_json::to_string(&out).unwrap()).unwrap();
 }
