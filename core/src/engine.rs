@@ -65,6 +65,11 @@ pub struct Config {
     /// ... while the prediction itself moved at least gate_sep_factor x tolerance on the sky. A fixed star or
     /// planet stays put while the prediction slides past, so its offset changes by rate x dt and it is rejected.
     pub gate_sep_factor: f64,
+    /// camera-fixed artifact rejection: the supporting detections must span >= this x gate tolerance in pixels
+    /// before a lock (a hot pixel under steady hand tracking never moves in the image). 0 disables.
+    pub gate_px_span_factor: f64,
+    /// streak matched filter around the prediction for faint streaked satellites (finder::streak_candidates)
+    pub streak_filter: bool,
 }
 
 impl Default for Config {
@@ -92,6 +97,8 @@ impl Default for Config {
             time_offset_s: 0.0,
             gate_tol_deg: 0.0,
             gate_sep_factor: 2.0,
+            gate_px_span_factor: 1.5,
+            streak_filter: true,
         }
     }
 }
@@ -143,6 +150,8 @@ pub struct Engine {
     /// ENU correction: true = C * compass
     corr: Option<(M3, f64)>,
     k1: f64,
+    /// fitted focal-length correction (solver f_scale, blended like k1): the OS-reported focal length can be ~1-3% off
+    f_scale: f64,
     last_solve_t: f64,
     state: LockState,
     hits: u32,
@@ -150,6 +159,9 @@ pub struct Engine {
     offset: Option<(f64, f64)>, // running (along, cross) residual in degrees
     /// multi-hypothesis motion-consistency acquisition (see finder::Acquirer)
     acq: Acquirer,
+    /// recent raw (t, along, cross) offsets while tracking (drift check)
+    offset_hist: std::collections::VecDeque<(f64, f64, f64)>,
+    drift_drops: u32,
     stats: LockStats,
     pass_cache: Option<(u32, f64, Value)>,
 }
@@ -180,11 +192,14 @@ impl Engine {
             dev_cam_votes: Vec::new(),
             corr: None,
             k1: 0.0,
+            f_scale: 1.0,
             last_solve_t: 0.0,
             state: LockState::NoTarget,
             hits: 0,
             misses: 0,
             acq: Acquirer::default(),
+            offset_hist: Default::default(),
+            drift_drops: 0,
             offset: None,
             stats: LockStats::default(),
             pass_cache: None,
@@ -348,6 +363,7 @@ impl Engine {
         self.dev_cam_votes.clear();
         self.corr = None;
         self.k1 = 0.0;
+        self.f_scale = 1.0;
         self.last_solve_t = 0.0;
         let t = self.target as i32;
         self.set_target(t);
@@ -405,7 +421,7 @@ impl Engine {
     }
 
     fn cam(&self, w: f64, h: f64, fx: f64, fy: f64, cx: f64, cy: f64) -> Cam {
-        Cam { fx, fy, cx, cy, w, h, k1: self.k1 }
+        Cam { fx: fx * self.f_scale, fy: fy * self.f_scale, cx, cy, w, h, k1: self.k1 }
     }
 
     fn next_pass(&mut self, t: f64) -> Value {
@@ -561,8 +577,15 @@ impl Engine {
             matched_idx = s.matches.iter().map(|m| m.0).collect();
             if s.method == "lost_in_space" && s.matches.len() >= 10 {
                 self.k1 = 0.7 * self.k1 + 0.3 * s.k1;
+                if s.f_scale.is_finite() {
+                    self.f_scale = (0.7 * self.f_scale + 0.3 * self.f_scale * s.f_scale).clamp(0.9, 1.1);
+                }
             }
             cam.k1 = s.k1;
+            if s.f_scale.is_finite() && (s.f_scale - 1.0).abs() < 0.05 {
+                cam.fx *= s.f_scale;
+                cam.fy *= s.f_scale;
+            }
             // device->camera mounting calibration
             if !self.dev_cam_calibrated {
                 let x = rdev.transpose() * s.r;
@@ -585,7 +608,7 @@ impl Engine {
             let up_cam = s.r.transpose() * V3::new(0.0, 0.0, 1.0);
             let roll = up_cam.x.atan2(-up_cam.y) * R2D;
             out["solve"] = json!({"ok": true, "method": s.method, "matched": s.matches.len(), "rms_arcsec": r3(s.rms_arcsec),
-                "boresight_az": r3(baz), "boresight_el": r3(bel), "roll_deg": r3(roll), "fov_x_deg": r3(fov_x), "k1": r3(s.k1)});
+                "boresight_az": r3(baz), "boresight_el": r3(bel), "roll_deg": r3(roll), "fov_x_deg": r3(fov_x), "k1": r3(s.k1), "f_scale": round_to(self.f_scale, 5)});
             let ms: Vec<Value> = s.matches.iter().map(|&(bi, ci)| {
                 let st = &self.cat.stars[ci];
                 json!({"px": r3(blobs[bi].px), "py": r3(blobs[bi].py), "name": star_name(st.hip), "mag": st.mag, "hip": st.hip})
@@ -600,7 +623,7 @@ impl Engine {
         // ---- fine lock on the target
         if self.target != 0 {
             let star_att = sol.is_some();
-            let tgt = self.lock_target(f, t0, &obs, &cam, &frame_att, star_att, &blobs, &matched_idx, &refs);
+            let tgt = self.lock_target(f, luma, t0, &obs, &cam, &frame_att, star_att, &blobs, &matched_idx, &refs);
             out["target"] = tgt;
         }
         out["state"] = json!(self.state.as_str());
@@ -611,7 +634,7 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn lock_target(&mut self, f: &FrameIn, t0: f64, obs: &Observer, cam: &Cam, att: &M3, star_att: bool, blobs: &[Blob], matched: &[usize], refs: &[V3]) -> Value {
+    fn lock_target(&mut self, f: &FrameIn, luma: &[u8], t0: f64, obs: &Observer, cam: &Cam, att: &M3, star_att: bool, blobs: &[Blob], matched: &[usize], refs: &[V3]) -> Value {
         let Some(s) = self.sats.get(&self.target) else { return Value::Null };
         let mut t_obs = t0 + f.exposure_s * 0.5;
         let att_t = att.transpose();
@@ -681,13 +704,36 @@ impl Engine {
         }
         // tracking window: the smoothed offset already follows the satellite, so a tight window (4 x gate tol,
         // >= 0.2 deg) keeps a nearby star from being picked up when the satellite fades for a frame
-        let track_r = if self.cfg.track_radius_deg > 0.0 { self.cfg.track_radius_deg } else { (4.0 * gate_tol_deg(cam)).max(0.2) };
+        let track_r = if self.cfg.track_radius_deg > 0.0 { self.cfg.track_radius_deg } else { (2.5 * gate_tol_deg(cam)).max(0.12) };
         let radius_deg = if tracking { track_r } else { self.cfg.search_radius_deg };
         out["search_radius_px"] = json!(r3(radius_deg / cam.pixel_scale_deg()));
         let stars_ref: Vec<V3> = refs.iter().zip(self.mags.iter()).take_while(|(_, m)| **m <= 6.5).map(|(v, _)| *v).collect();
         let fp = FindParams { radius_deg, star_exclusion_deg: self.cfg.star_exclusion_deg };
+        // faint streaked satellites: add streak matched-filter candidates around the expected position
+        let n_reg = blobs.len();
+        let mut blobs_x: Vec<Blob>;
+        let blobs: &[Blob] = if self.cfg.streak_filter {
+            blobs_x = blobs.to_vec();
+            let at = att.transpose();
+            if let (Some((pu, pv)), Some((qu, qv))) = (cam.project(&(at * exp_dir)), cam.project(&(at * (exp_dir + m_hat * 1e-3).normalize()))) {
+                let (dx, dy) = (qu - pu, qv - pv);
+                let dn = dx.hypot(dy);
+                if dn > 1e-9 {
+                    let sc = cam.pixel_scale_deg();
+                    let extra = crate::finder::streak_candidates(luma, f.width, f.height, f.stride, (pu, pv), radius_deg / sc, (dx / dn, dy / dn), rate * f.exposure_s / sc, &blobs_x, 6.0);
+                    out["streak_candidates"] = json!(extra.len());
+                    blobs_x.extend(extra);
+                }
+            }
+            &blobs_x
+        } else {
+            blobs
+        };
         let best = if tracking {
-            find_target(blobs, cam, att, &exp_dir, &m_hat, matched, &stars_ref, &fp).map(|bi| (bi, true))
+            // regular detections first; streak-filter candidates only when the detector saw nothing near the track
+            find_target(&blobs[..n_reg], cam, att, &exp_dir, &m_hat, matched, &stars_ref, &fp)
+                .or_else(|| find_target(blobs, cam, att, &exp_dir, &m_hat, matched, &stars_ref, &fp))
+                .map(|bi| (bi, true))
         } else {
             // acquisition: every candidate in the window is a hypothesis; lock only on one that stays at a
             // constant offset from the prediction while the prediction moves (fixed stars/planets drift away)
@@ -700,12 +746,20 @@ impl Engine {
             let tol = if self.cfg.gate_tol_deg > 0.0 { self.cfg.gate_tol_deg } else { gate_tol_deg(cam) };
             out["candidates"] = json!(cands.len());
             let all_dirs: Vec<V3> = blobs.iter().map(|b| att * cam.ray(b.px, b.py)).collect();
+            self.acq.cand_px = cands.iter().map(|&bi| (blobs[bi].px, blobs[bi].py)).collect();
+            self.acq.cand_seed = cands.iter().map(|&bi| bi < n_reg).collect();
+            self.acq.min_px_span = self.cfg.gate_px_span_factor * tol / cam.pixel_scale_deg();
+            self.acq.streak_deg = rate * f.exposure_s;
             match self.acq.update(&offs, &all_dirs, &pred_dir, tol, self.cfg.gate_sep_factor, 3) {
                 Some((bi, d_off, moved)) => {
                     out["gate"] = json!({"d_off_deg": round_to(d_off, 4), "pred_moved_deg": round_to(moved, 4), "tol_deg": round_to(tol, 4)});
                     Some((bi, true))
                 }
-                None => None,
+                None => {
+                    out["acq_hits"] = json!(self.acq.best_hits);
+                    out["acq_held_pixel"] = json!(self.acq.held_now);
+                    None
+                }
             }
         };
         match best {
@@ -728,6 +782,26 @@ impl Engine {
                 let (along_c, cross_c) = (along.clamp(-lim, lim), cross.clamp(-lim, lim));
                 self.misses = 0;
                 if self.state == LockState::Track {
+                    // drift check: a satellite keeps a near-constant offset from its prediction; a fixed object that
+                    // was latched onto slides at the predicted rate -> drop the lock and re-acquire
+                    let tol = if self.cfg.gate_tol_deg > 0.0 { self.cfg.gate_tol_deg } else { gate_tol_deg(cam) };
+                    self.offset_hist.push_back((t_obs, along, cross));
+                    while self.offset_hist.front().map(|x| t_obs - x.0 > 1.5).unwrap_or(false) {
+                        self.offset_hist.pop_front();
+                    }
+                    if let Some(&(_, a0, c0)) = self.offset_hist.iter().rev().find(|x| t_obs - x.0 >= 0.7) {
+                        if (along - a0).hypot(cross - c0) > 2.0 * tol {
+                            self.drift_drops += 1;
+                            self.state = LockState::Acquire;
+                            self.offset = None;
+                            self.offset_hist.clear();
+                            self.acq.reset();
+                            self.hits = 0;
+                            out["found"] = json!(false);
+                            out["drift_drop"] = json!(true);
+                            return out;
+                        }
+                    }
                     self.offset = Some(match self.offset {
                         Some((a0, c0)) => (0.6 * a0 + 0.4 * along_c, 0.6 * c0 + 0.4 * cross_c),
                         None => (along_c, cross_c),
@@ -738,6 +812,7 @@ impl Engine {
                     self.hits += 1;
                     self.state = LockState::Track;
                     self.offset = Some((along_c, cross_c));
+                    self.offset_hist.clear();
                     self.acq.reset();
                 }
                 if self.state == LockState::Track {
@@ -781,6 +856,8 @@ impl Engine {
             "median_abs_cross_deg": median(&mut c).map(|x| round_to(x, 4)),
             "median_abs_along_deg": median(&mut a).map(|x| round_to(x, 4)),
             "gate_rejects": self.acq.rejects,
+            "held_pixel_fixed": self.acq.held_pixel_fixed,
+            "drift_drops": self.drift_drops,
             "track_seconds": match (st.first_t, st.last_t) { (Some(a), Some(b)) => r3(b - a), _ => 0.0 },
         })
     }

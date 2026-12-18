@@ -200,7 +200,7 @@ struct HelpView: View {
                 }
                 Section("Tracking a pass") {
                     Text("Tap the pass. Follow the edge arrow until the dashed circle is on screen.")
-                    Text("Hold still. Stars lock first, then the satellite: state goes SEARCH → ACQUIRE → TRACK (you feel a tap).")
+                    Text("Hold steady. Stars lock first, then the app confirms a dot is moving with the orbit (about 1 s, CONFIRMING MOTION) before TRACK (you feel a tap).")
                     Text("Keep the satellite inside the frame; move slowly to follow it.")
                     Text("Close with ✕ to see the pass card. Sessions are saved for replay on the Mac.")
                 }

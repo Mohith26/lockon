@@ -148,6 +148,11 @@ struct FrameTarget: Codable, Hashable {
     var cross_deg: Double?
     var along_deg: Double?
     var search_radius_px: Double?
+    /// acquisition progress (multi-frame motion gate): candidates in the window, best hypothesis' consistent
+    /// detections (lock needs >= 4), and whether a candidate is held because it has not moved in the image
+    var candidates: Int?
+    var acq_hits: Int?
+    var acq_held_pixel: Bool?
 }
 
 struct LockStats: Codable, Hashable {
