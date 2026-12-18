@@ -138,6 +138,9 @@ struct Hyp {
     c: f64,
     hits: u32,
     last_frame: u64,
+    /// pixel bounding box of the supporting detections (camera-fixed artifact check)
+    px_min: (f64, f64),
+    px_max: (f64, f64),
 }
 
 /// Multi-hypothesis acquisition. Single-frame "nearest blob to the prediction" is ambiguous on real skies
@@ -150,6 +153,28 @@ pub struct Acquirer {
     hyps: Vec<Hyp>,
     frame: u64,
     pub rejects: u32,
+    /// hypotheses that passed the sky-motion gate but were held because their detections never moved in pixel
+    /// space (camera-fixed artifact: hot pixel, flare, reflection under steady hand tracking)
+    pub held_pixel_fixed: u32,
+    /// minimum pixel travel of the supporting detections before a lock (0 = off). A hot pixel held at a constant
+    /// offset from the prediction by perfect hand tracking is indistinguishable from the satellite in sky
+    /// coordinates; it only separates once the prediction moves in the image, so require that it did.
+    pub min_px_span: f64,
+    /// pixel positions of this frame's candidates (parallel to `cands` in `update`); empty = check disabled
+    pub cand_px: Vec<(f64, f64)>,
+    /// satellite streak length on the sky this frame (rate x exposure, deg). A streaked satellite's centroid
+    /// wobbles along-track when the faint streak fragments, and the previous frames' streaks reach the current
+    /// position; both would otherwise reject the real satellite. 0 = point source.
+    pub streak_deg: f64,
+    /// debug: per-candidate static flags from the last update
+    pub last_static: Vec<bool>,
+    /// per-candidate (parallel to `cands`): may this candidate START a hypothesis? Streak-filter candidates may
+    /// only extend an existing hypothesis seeded by a regular detection (empty = all may seed)
+    pub cand_seed: Vec<bool>,
+    /// UI progress: most consistent detections of any live hypothesis (lock needs >= 4 plus baseline)
+    pub best_hits: u32,
+    /// UI: a hypothesis met the sky-motion gate this frame but is held because it has not moved in the image
+    pub held_now: bool,
     /// recent frames: (prediction direction, sky directions of all candidates)
     hist: std::collections::VecDeque<(V3, Vec<V3>)>,
 }
@@ -174,7 +199,9 @@ impl Acquirer {
         // fixed objects flicker (noise, the detector's blob cap) and centroids jitter (attitude error), so test
         // against the union of up to 8 earlier frames from which the prediction has moved >= 2 tol, radius tol
         let static_r = tol * D2R;
-        let past: Vec<&Vec<V3>> = self.hist.iter().rev().filter(|(p, _)| ang(p, pred_dir) * R2D >= 2.0 * tol).take(8).map(|(_, d)| d).collect();
+        // only frames far enough back that the satellite's own earlier streak cannot reach its current position
+        let min_back = (2.0 * tol).max(0.5 * self.streak_deg + 1.5 * tol);
+        let past: Vec<&Vec<V3>> = self.hist.iter().rev().filter(|(p, _)| ang(p, pred_dir) * R2D >= min_back).take(8).map(|(_, d)| d).collect();
         let is_static: Vec<bool> = cands.iter().map(|c| past.iter().any(|dirs| dirs.iter().any(|d| ang(d, &c.3) < static_r))).collect();
         // keep detections near the search region only (bounded memory)
         let keep_r = 6.0 * D2R;
@@ -182,6 +209,10 @@ impl Acquirer {
         while self.hist.len() > 90 {
             self.hist.pop_front();
         }
+        self.last_static = is_static.clone();
+        self.held_now = false;
+        // along-track slack: half the streak (fragment centroids move along it)
+        let slack = 0.5 * self.streak_deg;
         let cand_offsets: Vec<(usize, f64, f64)> = cands.iter().map(|c| (c.0, c.1, c.2)).collect();
         let mut used: Vec<bool> = is_static.clone();
         let mut passed: Option<(usize, f64, f64, f64)> = None;
@@ -192,7 +223,7 @@ impl Acquirer {
                 if is_static[k] {
                     continue;
                 }
-                let d = (a - h.a).hypot(c - h.c);
+                let d = ((a - h.a).abs() - slack).max(0.0).hypot(c - h.c);
                 if d <= tol && best.map(|b| d < b.1).unwrap_or(true) {
                     best = Some((k, d));
                 }
@@ -200,7 +231,7 @@ impl Acquirer {
             let Some((k, _)) = best else { continue };
             let (bi, a, c) = cand_offsets[k];
             used[k] = true;
-            let d_anchor = (a - h.a0).hypot(c - h.c0);
+            let d_anchor = ((a - h.a0).abs() - slack).max(0.0).hypot(c - h.c0);
             if d_anchor > tol {
                 // drifted relative to the prediction: a fixed object; kill (a new hypothesis may restart)
                 h.hits = 0;
@@ -213,10 +244,22 @@ impl Acquirer {
             h.c = c;
             h.hits += 1;
             h.last_frame = f;
+            if let Some(&(x, y)) = self.cand_px.get(k) {
+                h.px_min = (h.px_min.0.min(x), h.px_min.1.min(y));
+                h.px_max = (h.px_max.0.max(x), h.px_max.1.max(y));
+            }
             let moved = ang(&h.p0, pred_dir) * R2D;
             // baseline: the prediction must have slid >= sep x tol AND >= 0.3 deg, with >= 4 consistent detections;
             // a chance chain of unrelated fixed blobs lining up with the moving prediction gets geometrically rarer
-            if moved >= (sep_factor * tol).max(MIN_BASELINE_DEG) && h.hits >= 4 {
+            if moved >= (sep_factor * tol).max(MIN_BASELINE_DEG).max(if sep_factor > 0.0 { slack + 2.0 * tol } else { 0.0 }) && h.hits >= 4 {
+                if self.min_px_span > 0.0 && !self.cand_px.is_empty() {
+                    let span = (h.px_max.0 - h.px_min.0).hypot(h.px_max.1 - h.px_min.1);
+                    if span < self.min_px_span {
+                        self.held_pixel_fixed += 1;
+                        self.held_now = true;
+                        continue;
+                    }
+                }
                 let score = a.hypot(c);
                 if passed.map(|p| score < p.3).unwrap_or(true) {
                     passed = Some((bi, d_anchor, moved, score));
@@ -224,11 +267,146 @@ impl Acquirer {
             }
         }
         self.hyps.retain(|h| h.last_frame > 0 && f - h.last_frame <= max_miss);
+        self.best_hits = self.hyps.iter().map(|h| h.hits).max().unwrap_or(0);
         for (k, &(_, a, c)) in cand_offsets.iter().enumerate() {
-            if !used[k] && self.hyps.len() < 400 {
-                self.hyps.push(Hyp { a0: a, c0: c, p0: *pred_dir, a, c, hits: 1, last_frame: f });
+            if !used[k] && self.hyps.len() < 400 && self.cand_seed.get(k).copied().unwrap_or(true) {
+                let pxy = self.cand_px.get(k).copied().unwrap_or((f64::NAN, f64::NAN));
+                self.hyps.push(Hyp { a0: a, c0: c, p0: *pred_dir, a, c, hits: 1, last_frame: f, px_min: pxy, px_max: pxy });
             }
         }
         passed.map(|p| (p.0, p.1, p.2))
     }
+}
+
+/// Streak matched filter around the prediction ("track-before-detect lite").
+///
+/// A satellite moving at `rate` smears its light over `len_px` pixels along the predicted motion direction, so its
+/// peak per-pixel signal drops by ~len/FWHM and the generic star detector misses faint ones. Summing pixels along a
+/// line of the predicted length and direction (3 px wide) recovers that SNR (~sqrt(n) gain). Peaks above `k_sigma`
+/// that are not already detections are returned as extra candidate blobs. Stars under the line kernel also peak,
+/// so these candidates still go through the multi-frame motion gate (fixed objects are rejected there).
+///
+/// `center`, `radius_px`: search window (pixels). `dir`: unit motion direction in pixel coordinates.
+pub fn streak_candidates(luma: &[u8], w: usize, h: usize, stride: usize, center: (f64, f64), radius_px: f64, dir: (f64, f64), len_px: f64, existing: &[Blob], k_sigma: f64) -> Vec<Blob> {
+    let r = radius_px.min(160.0);
+    let n = (len_px.round() as usize + 1).clamp(1, 25);
+    let step = if n > 1 { len_px / (n - 1) as f64 } else { 0.0 };
+    let (ux, uy) = dir;
+    let (nx, ny) = (-uy, ux);
+    let reach = (0.5 * len_px + 7.0).ceil() as i64;
+    let x0 = ((center.0 - r).floor() as i64).max(reach + 1);
+    let x1 = ((center.0 + r).ceil() as i64).min(w as i64 - reach - 2);
+    let y0 = ((center.1 - r).floor() as i64).max(reach + 1);
+    let y1 = ((center.1 + r).ceil() as i64).min(h as i64 - reach - 2);
+    if x1 <= x0 + 4 || y1 <= y0 + 4 {
+        return Vec::new();
+    }
+    // local background and noise: median / MAD of the window (subsampled)
+    let mut samp: Vec<f64> = Vec::new();
+    let mut y = y0;
+    while y <= y1 {
+        let mut x = x0;
+        while x <= x1 {
+            samp.push(luma[y as usize * stride + x as usize] as f64);
+            x += 3;
+        }
+        y += 3;
+    }
+    samp.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let bg = samp[samp.len() / 2];
+    let _ = bg;
+    let mut dev: Vec<f64> = samp.iter().map(|v| (v - bg).abs()).collect();
+    dev.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let noise = (1.4826 * dev[dev.len() / 2]).max(0.6);
+    // kernel offsets (n along x 3 across), nearest pixel
+    let mut offs: Vec<(i64, i64)> = Vec::with_capacity(3 * n);
+    for k in 0..n {
+        let t = k as f64 * step - 0.5 * len_px;
+        for c in [-1.0, 0.0, 1.0] {
+            offs.push(((t * ux + c * nx).round() as i64, (t * uy + c * ny).round() as i64));
+        }
+    }
+    offs.sort();
+    offs.dedup();
+    // local background: two parallel side lines 5 px either side of the streak (removes Milky Way / glow
+    // gradients that a long line sum would otherwise turn into strong false peaks)
+    let mut side: Vec<(i64, i64)> = Vec::with_capacity(2 * n);
+    for k in 0..n {
+        let t = k as f64 * step - 0.5 * len_px;
+        for c in [-5.0, 5.0] {
+            side.push(((t * ux + c * nx).round() as i64, (t * uy + c * ny).round() as i64));
+        }
+    }
+    let (m, ms) = (offs.len() as f64, side.len() as f64);
+    let sig = noise * (m + m * m / ms).sqrt();
+    let (ww, hh) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize);
+    let mut sres = vec![0f64; ww * hh];
+    for yy in 0..hh {
+        let py = y0 + yy as i64;
+        for xx in 0..ww {
+            let px = x0 + xx as i64;
+            let mut acc = 0.0;
+            for &(dx, dy) in &offs {
+                acc += luma[(py + dy) as usize * stride + (px + dx) as usize] as f64;
+            }
+            let mut sb = 0.0;
+            for &(dx, dy) in &side {
+                sb += luma[(py + dy) as usize * stride + (px + dx) as usize] as f64;
+            }
+            sres[yy * ww + xx] = (acc - sb * m / ms) / sig;
+        }
+    }
+    // normalise by the filtered map's own robust spread: JPEG blocking, correlated noise and residual structure
+    // make the pixel-noise prediction optimistic, and a too-small sigma floods the window with noise peaks
+    let mut sv: Vec<f64> = sres.iter().step_by(7).copied().collect();
+    sv.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let med = sv[sv.len() / 2];
+    let mut dv: Vec<f64> = sv.iter().map(|v| (v - med).abs()).collect();
+    dv.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let emp = (1.4826 * dv[dv.len() / 2]).max(1.0);
+    for v in sres.iter_mut() {
+        *v = (*v - med) / emp;
+    }
+    let mut peaks: Vec<(f64, usize, usize)> = Vec::new();
+    for yy in 1..hh - 1 {
+        for xx in 1..ww - 1 {
+            let v = sres[yy * ww + xx];
+            if v < k_sigma {
+                continue;
+            }
+            if (center.0 - (x0 + xx as i64) as f64).hypot(center.1 - (y0 + yy as i64) as f64) > r {
+                continue;
+            }
+            let mut is_max = true;
+            'n: for dy in -1i64..=1 {
+                for dx in -1i64..=1 {
+                    if (dx, dy) != (0, 0) && sres[(yy as i64 + dy) as usize * ww + (xx as i64 + dx) as usize] > v {
+                        is_max = false;
+                        break 'n;
+                    }
+                }
+            }
+            if is_max {
+                peaks.push((v, xx, yy));
+            }
+        }
+    }
+    peaks.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+    let sep = (0.5 * len_px).max(3.0);
+    let mut out: Vec<Blob> = Vec::new();
+    for (v, xx, yy) in peaks {
+        let (px, py) = ((x0 + xx as i64) as f64, (y0 + yy as i64) as f64);
+        if out.iter().any(|b| (b.px - px).hypot(b.py - py) < sep) {
+            continue;
+        }
+        // already a regular detection (the detector found it): nothing to add
+        if existing.iter().any(|b| (b.px - px).hypot(b.py - py) < sep + 2.0) {
+            continue;
+        }
+        out.push(Blob { px, py, flux: v * sig * emp, peak: v, area: offs.len() as u32, fwhm: 2.0, elong: (len_px / 2.0).max(1.0), theta: uy.atan2(ux) });
+        if out.len() >= 20 {
+            break;
+        }
+    }
+    out
 }

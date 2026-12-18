@@ -136,21 +136,27 @@ struct Scenario {
     fps: f64,
     /// no satellite in the images; bright fixed decoys (planet-like, not in the catalog) sit on the predicted track
     decoy: bool,
+    /// no satellite; a bright camera-fixed spot (hot pixel cluster / flare) sits near the image centre, i.e.
+    /// near the prediction while the user keeps the prediction centred
+    hot_spot: bool,
 }
 
 fn run_sim(a: &[String]) {
     let which = a.first().map(|s| s.as_str()).unwrap_or("all");
     let alt_mount = M3::new(0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0);
     let scenarios = vec![
-        Scenario { name: "nominal", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: false },
-        Scenario { name: "unknown_mount", compass_yaw_deg: -12.0, compass_tilt_deg: 2.0, dev_cam: alt_mount, clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: false },
-        Scenario { name: "bad_compass_25deg", compass_yaw_deg: 25.0, compass_tilt_deg: 3.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: false },
-        Scenario { name: "clock_skew_0.3s", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.3, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: false },
-        Scenario { name: "clouds_60pct", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.6, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: false },
-        Scenario { name: "dropped_frames", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 3, point_lag_deg: 4.0, fps: 4.0, decoy: false },
-        Scenario { name: "sloppy_pointing_12deg", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 12.0, fps: 4.0, decoy: false },
-        Scenario { name: "decoy_no_satellite", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: true },
-        Scenario { name: "decoy_no_satellite_15fps", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 15.0, decoy: true },
+        Scenario { name: "nominal", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: false, hot_spot: false },
+        Scenario { name: "unknown_mount", compass_yaw_deg: -12.0, compass_tilt_deg: 2.0, dev_cam: alt_mount, clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: false, hot_spot: false },
+        Scenario { name: "bad_compass_25deg", compass_yaw_deg: 25.0, compass_tilt_deg: 3.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: false, hot_spot: false },
+        Scenario { name: "clock_skew_0.3s", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.3, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: false, hot_spot: false },
+        Scenario { name: "clouds_60pct", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.6, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: false, hot_spot: false },
+        Scenario { name: "dropped_frames", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 3, point_lag_deg: 4.0, fps: 4.0, decoy: false, hot_spot: false },
+        Scenario { name: "sloppy_pointing_12deg", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 12.0, fps: 4.0, decoy: false, hot_spot: false },
+        Scenario { name: "decoy_no_satellite", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: true, hot_spot: false },
+        Scenario { name: "decoy_no_satellite_15fps", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 15.0, decoy: true, hot_spot: false },
+        Scenario { name: "steady_tracking_0.1deg", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 0.1, fps: 15.0, decoy: false, hot_spot: false },
+        Scenario { name: "hot_spot_steady_no_sat", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 0.1, fps: 15.0, decoy: false, hot_spot: true },
+        Scenario { name: "hot_spot_handheld_no_sat", compass_yaw_deg: 7.0, compass_tilt_deg: 1.0, dev_cam: nominal_dev_cam(), clock_skew_s: 0.0, cloud: 0.0, drop_every: 0, point_lag_deg: 4.0, fps: 4.0, decoy: false, hot_spot: true },
     ];
     let mut failures = 0;
     for sc in scenarios.iter().filter(|s| which == "all" || s.name == which) {
@@ -209,6 +215,7 @@ fn sim_scenario(sc: &Scenario) -> bool {
     } else { Vec::new() };
     let decoy_mag = -1.5 - 2.5 * (decoys.len().max(1) as f64).log10();
     let mut track_frames = 0;
+    let (mut first_acq, mut first_track) = (None::<f64>, None::<f64>);
     while t < set - 90.0 {
         i += 1;
         t += 1.0 / sc.fps;
@@ -229,7 +236,19 @@ fn sim_scenario(sc: &Scenario) -> bool {
         let rdev_rep = compass_err * rdev_true;
         let refs = cat.enu_vectors(&obs, t_mid, true);
         let samples: Vec<V3> = (0..16).map(|k| iss.apparent_dir(&obs, t + exposure * (k as f64 + 0.5) / 16.0, true).unwrap()).collect();
-        let img = if sc.decoy {
+        let img = if sc.hot_spot {
+            let mut im = sim::render(&scam, &refs, &mags, &att_true, None, &mut rng);
+            // camera-fixed spot 0.25 deg right / 0.1 deg below centre, as bright as a mag ~0 star
+            let (hx, hy) = (cam.cx + 0.25 / cam.pixel_scale_deg(), cam.cy + 0.1 / cam.pixel_scale_deg());
+            for y in (hy as i64 - 4)..=(hy as i64 + 4) {
+                for x in (hx as i64 - 4)..=(hx as i64 + 4) {
+                    let d2 = (x as f64 - hx).powi(2) + (y as f64 - hy).powi(2);
+                    let k = y as usize * w + x as usize;
+                    im[k] = (im[k] as f64 + 180.0 * (-d2 / (2.0 * 1.3 * 1.3)).exp()).min(255.0) as u8;
+                }
+            }
+            im
+        } else if sc.decoy {
             sim::render(&scam, &refs, &mags, &att_true, Some((&decoys, decoy_mag)), &mut rng)
         } else {
             sim::render(&scam, &refs, &mags, &att_true, Some((&samples, -1.5)), &mut rng)
@@ -237,13 +256,18 @@ fn sim_scenario(sc: &Scenario) -> bool {
         let f = FrameIn { unix_time: t + sc.clock_skew_s, exposure_s: exposure, width: w, height: h, stride: w,
             fx: cam.fx, fy: cam.fy, cx: cam.cx, cy: cam.cy, r_enu_dev: m3_to_rows(&rdev_rep), row_time_s: 0.0 };
         let r: Value = serde_json::from_str(&e.process_frame_json(&f, &img)).unwrap();
+        if std::env::var("LO_SIMDBG2").is_ok() && i < 30 {
+            let tg = &r["target"];
+            eprintln!("i {} state {} solve {} need_stars {} el {} cands {} acq_hits {} held {} found {} streak {} rate {}", i, r["state"], r["solve"]["method"], tg["need_stars"], tg["el"], tg["candidates"], tg["acq_hits"], tg["acq_held_pixel"], tg["found"], tg["streak_candidates"], tg["rate_deg_s"]);
+        }
         if std::env::var("LO_SIMDBG").is_ok() && i % 150 == 1 {
             eprintln!("i {} solve {} {} state {} target {}", i, r["solve"]["method"], r["solve"]["matched"], r["state"], r["target"]);
         }
         ms_total += r["proc_ms"].as_f64().unwrap_or(0.0);
         n_proc += 1;
         *states.entry(r["state"].as_str().unwrap_or("?").to_string()).or_insert(0) += 1;
-        if r["state"] == "TRACK" { track_frames += 1; }
+        if r["state"] == "TRACK" { track_frames += 1; first_track.get_or_insert(t); }
+        if r["state"] == "ACQUIRE" && r["target"]["need_stars"] != true { first_acq.get_or_insert(t); }
         if let Some(c) = r["heading_err_deg"].as_f64() {
             compass_seen = Some(c);
         }
@@ -254,15 +278,16 @@ fn sim_scenario(sc: &Scenario) -> bool {
     let cross = lock["median_abs_cross_deg"].as_f64().unwrap_or(99.0);
     let along = lock["median_abs_along_deg"].as_f64().unwrap_or(99.0);
     let pct = lock["tracked_pct"].as_f64().unwrap_or(0.0);
-    let expect_ok = if sc.decoy { track_frames == 0 } else { match sc.name {
+    let expect_ok = if sc.decoy || sc.hot_spot { track_frames == 0 } else { match sc.name {
         "clock_skew_0.3s" => cross < 0.03 && along > 2.0 * cross && pct > 50.0,
         "clouds_60pct" => pct > 60.0 && med < 0.06,
         _ => pct > 90.0 && med < 0.05,
     } };
     println!(
-        "[{}] {:<22} frames {:>4}  tracked {:>5.1}%  median resid {:.4}°  |cross| {:.4}°  |along| {:.4}°  heading err est {:?} (truth {:+.1})  mount {}  avg {:.0} ms/frame  gate rejects {}  states {:?}",
+        "[{}] {:<22} frames {:>4}  tracked {:>5.1}%  median resid {:.4}°  |cross| {:.4}°  |along| {:.4}°  heading err est {:?} (truth {:+.1})  mount {}  avg {:.0} ms/frame  gate rejects {} px-held {}  time-to-lock {}  states {:?}",
         if expect_ok { "PASS" } else { "FAIL" }, sc.name, n_proc, pct, med, cross, along, compass_seen, -sc.compass_yaw_deg,
-        last["dev_cam"], ms_total / n_proc.max(1) as f64, lock["gate_rejects"], states
+        last["dev_cam"], ms_total / n_proc.max(1) as f64, lock["gate_rejects"], lock["held_pixel_fixed"],
+        match (first_acq, first_track) { (Some(a), Some(b)) => format!("{:.2}s", b - a), _ => "-".into() }, states
     );
     expect_ok
 }

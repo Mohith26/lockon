@@ -108,6 +108,16 @@ struct TrackingView: View {
 
     private var stateText: String { model.camera.lastResult?.state ?? model.guide?.state ?? "NO_TARGET" }
 
+    /// ACQUIRE with candidates in the window = the multi-frame motion check is running ("Confirming motion").
+    private var stateLabel: String {
+        let t = model.camera.lastResult?.target
+        if stateText == "ACQUIRE", let h = t?.acq_hits, h > 0 {
+            if t?.acq_held_pixel == true { return "CONFIRMING MOTION · LET IT DRIFT" }
+            return "CONFIRMING MOTION \(min(h, 4))/4"
+        }
+        return stateText.replacingOccurrences(of: "_", with: " ")
+    }
+
     private var topHUD: some View {
         VStack(spacing: 6) {
             HStack {
@@ -116,7 +126,7 @@ struct TrackingView: View {
                 } label: {
                     Image(systemName: "xmark").font(.headline).padding(10).background(theme.panel).clipShape(Circle())
                 }
-                Text(stateText.replacingOccurrences(of: "_", with: " "))
+                Text(stateLabel)
                     .font(.caption.bold().monospaced())
                     .padding(.horizontal, 10).padding(.vertical, 6)
                     .background(theme.stateColor(stateText).opacity(0.3))

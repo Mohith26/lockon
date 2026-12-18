@@ -74,13 +74,18 @@ fn advance(d: &V3, mv: &V3, deg: f64) -> (V3, V3) {
 
 struct Ctx { refs: Vec<V3>, mags: Vec<f32>, bright: Vec<V3>, dp: DetectParams, sp: SolveParams }
 
+/// same as engine Config::gate_px_span_factor (camera-fixed artifact check); env PX_SPAN overrides
+static PX_SPAN_FACTOR_DEFAULT: f64 = 1.5;
+#[allow(non_snake_case)]
+fn PX_SPAN() -> f64 { std::env::var("PX_SPAN").ok().and_then(|x| x.parse().ok()).unwrap_or(PX_SPAN_FACTOR_DEFAULT) }
+
 fn main() {
     let which: String = std::env::args().nth(1).unwrap_or("all".into());
     let cat = Catalog::from_bytes(&std::fs::read(root().join("data/catalog.bin")).unwrap());
     let refs: Vec<V3> = cat.stars.iter().map(|s| s.v_j2000).collect();
     let mags: Vec<f32> = cat.stars.iter().map(|s| s.mag).collect();
     let bright: Vec<V3> = refs.iter().zip(mags.iter()).take_while(|(_, m)| **m <= 6.5).map(|(v, _)| *v).collect();
-    let cx = Ctx { refs, mags, bright, dp: DetectParams::default(), sp: SolveParams { min_el_deg: -90.0, ..SolveParams::default() } };
+    let cx = Ctx { refs, mags, bright, dp: DetectParams { max_blobs: std::env::var("MAX_BLOBS").ok().and_then(|x| x.parse().ok()).unwrap_or(DetectParams::default().max_blobs), ..DetectParams::default() }, sp: SolveParams { min_el_deg: -90.0, ..SolveParams::default() } };
     let mut rng = Rng::new(20261217);
     let mut out = json!({});
     if which == "merge" {
@@ -144,7 +149,7 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
     let sigma = (pct(&mut fw, 0.5) / 2.3548).clamp(0.6, 4.0);
     let levels = [("faint_p10", pct(&mut fl.clone(), 0.10)), ("median", pct(&mut fl.clone(), 0.5)), ("bright_p90", pct(&mut fl, 0.9))];
     let tol = gate_tol_deg(&cam);
-    let track_r: f64 = std::env::var("TRACK_R").ok().and_then(|x| x.parse().ok()).unwrap_or((4.0 * tol).max(0.2));
+    let track_r: f64 = std::env::var("TRACK_R").ok().and_then(|x| x.parse().ok()).unwrap_or((2.5 * tol).max(0.12));
     let fp = FindParams { radius_deg: 2.5, star_exclusion_deg: 0.12 };
     let mut res = json!({"id": id, "w": w, "h": h, "scale_deg_px": scale, "n_blobs": blobs.len(), "n_matched": matched.len(), "noise": st.noise, "background": st.background,
         "psf_sigma": sigma, "levels": levels.iter().map(|(n, f)| json!([n, f])).collect::<Vec<_>>(), "gate_tol_deg": tol});
@@ -224,13 +229,21 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
                     let (blobs, _) = detect::detect(&im2, w, h, w, &cx.dp);
                     let att = axis_angle(&perturb(&V3::new(0.0, 0.0, 1.0), 90.0, rng), 0.02 * D2R) * att;
                     let matched: Vec<usize> = solve::track(&blobs, &cam, &cx.refs, &cx.mags, &att, &cx.sp).map(|s| s.matches.iter().map(|m| m.0).collect()).unwrap_or_default();
+                    let n_reg = blobs.len();
+                    let blobs = with_streaks(blobs, &im2, w, h, &cam, &att, &p, &mv, fp.radius_deg, rate * (dt * 0.9_f64).min(0.25));
                     let all_dirs: Vec<V3> = blobs.iter().map(|b| att * cam.ray(b.px, b.py)).collect();
                     let cands = candidates(&blobs, &cam, &att, &p, &matched, &cx.bright, &fp);
                     if !cands.is_empty() { picks += 1; }
                     let offs: Vec<(usize, f64, f64, V3)> = cands.iter().map(|&bi| { let o = att * cam.ray(blobs[bi].px, blobs[bi].py); let (a, c) = offsets(&o, &p, &mv); (bi, a, c, o) }).collect();
                     // ungated baseline: lock on the 2nd frame with any candidate (pre-gate engine behaviour)
                     if acq_ng.update(&offs, &[], &p, 1e9, 0.0, 3).is_some() { locked_ng = true; }
-                    if locked_at.is_none() { if acq.update(&offs, &all_dirs, &p, tol, 2.0, 3).is_some() { locked_at = Some(i as f64 * dt); } }
+                    if locked_at.is_none() {
+                        acq.cand_px = cands.iter().map(|&bi| (blobs[bi].px, blobs[bi].py)).collect();
+                        acq.cand_seed = cands.iter().map(|&bi| bi < n_reg).collect();
+                        acq.streak_deg = if std::env::var("NO_STREAK").is_ok() { 0.0 } else { rate * (dt * 0.9_f64).min(0.25) };
+                        acq.min_px_span = PX_SPAN() * tol / scale;
+                        if acq.update(&offs, &all_dirs, &p, tol, 2.0, 3).is_some() { locked_at = Some(i as f64 * dt); }
+                    }
                     let (pn, mn) = advance(&p, &mv, rate * dt); p = pn; mv = mn;
                 }
                 // ungated (old engine: 2 consecutive hits) false-lock: any two consecutive frames with a pick
@@ -257,6 +270,8 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
             let n = (8.0 * fps) as usize;
             let (mut acq, mut lock_t, mut tracked, mut errs, mut wrong) = (Acquirer::default(), None::<f64>, 0, Vec::new(), 0);
             let mut offset: Option<(f64, f64)> = None;
+            let mut ohist: Vec<(f64, f64, f64)> = Vec::new();
+            let mut drops = 0usize;
             let mut frames_after = 0usize;
             let noise = st.noise.max(1.0);
             for i in 0..n {
@@ -276,28 +291,57 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
                 let s2 = solve::track(&b2, &cam, &cx.refs, &cx.mags, &att_f, &cx.sp);
                 let a2 = s2.as_ref().map(|s| s.r).unwrap_or(att_f);
                 let m2: Vec<usize> = s2.as_ref().map(|s| s.matches.iter().map(|m| m.0).collect()).unwrap_or_default();
+                let n_reg = b2.len();
+                let b2 = with_streaks(b2, &im2, w, h, &cam, &a2, &pred, &mv, fp.radius_deg, rate * exposure);
                 let exp = match (lock_t.is_some(), offset) { (true, Some((a, c))) => (pred + mv * (a * D2R) + pred.cross(&mv) * (c * D2R)).normalize(), _ => pred };
-                if lock_t.is_none() {
+                if lock_t.is_some() && offset.is_none() { frames_after += 1; }
+                if lock_t.is_none() || offset.is_none() {
                     let cands = candidates(&b2, &cam, &a2, &pred, &m2, &cx.bright, &fp);
                     let offs: Vec<(usize, f64, f64, V3)> = cands.iter().map(|&bi| { let o = a2 * cam.ray(b2[bi].px, b2[bi].py); let (a, c) = offsets(&o, &pred, &mv); (bi, a, c, o) }).collect();
                     let all_dirs: Vec<V3> = b2.iter().map(|b| a2 * cam.ray(b.px, b.py)).collect();
-                    if let Some((bi, _, _)) = acq.update(&offs, &all_dirs, &pred, tol, 2.0, 3) {
+                    acq.cand_px = cands.iter().map(|&bi| (b2[bi].px, b2[bi].py)).collect();
+                    acq.cand_seed = cands.iter().map(|&bi| bi < n_reg).collect();
+                    acq.streak_deg = if std::env::var("NO_STREAK").is_ok() { 0.0 } else { rate * exposure };
+                    acq.min_px_span = PX_SPAN() * tol / scale;
+                    let upd = acq.update(&offs, &all_dirs, &pred, tol, 2.0, 3);
+                    if std::env::var("DBG_SEQ").ok().and_then(|x| x.parse::<usize>().ok()) == Some(k) {
+                        let near = b2.iter().enumerate().map(|(j, b)| (j, (b.px - su).hypot(b.py - sv))).min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+                        let (nj, nd) = near.unwrap_or((usize::MAX, 1e9));
+                        let ci = cands.iter().position(|&c| c == nj);
+                        eprintln!("f{i:>3} len {len:5.1}px nearest blob {nd:6.1}px flux {:7.0} elong {:4.2} matched_as_star {} cand {:?} static {:?} ncands {} lock {:?}",
+                            if nj < b2.len() { b2[nj].flux } else { 0.0 }, if nj < b2.len() { b2[nj].elong } else { 0.0 }, m2.contains(&nj), ci, ci.map(|c| acq.last_static[c]), cands.len(), upd.map(|u| u.0));
+                    }
+                    if let Some((bi, _, _)) = upd {
                         let ok = (b2[bi].px - su).hypot(b2[bi].py - sv) < 3.0 + len / 2.0;
-                        lock_t = Some(i as f64 * dt);
+                        if lock_t.is_none() { lock_t = Some(i as f64 * dt); }
                         let (a, c) = offsets(&(a2 * cam.ray(b2[bi].px, b2[bi].py)), &pred, &mv);
                         offset = Some((a, c));
+                        ohist.clear();
+                        acq = Acquirer::default();
                         if !ok { wrong += 1; }
                     }
                 } else {
                     frames_after += 1;
                     let fpp = FindParams { radius_deg: track_r, ..fp.clone() };
-                    if let Some(bi) = find_target(&b2, &cam, &a2, &exp, &mv, &m2, &cx.bright, &fpp) {
+                    let pick = find_target(&b2[..n_reg], &cam, &a2, &exp, &mv, &m2, &cx.bright, &fpp).or_else(|| find_target(&b2, &cam, &a2, &exp, &mv, &m2, &cx.bright, &fpp));
+                    if let Some(bi) = pick {
                         let ok = (b2[bi].px - su).hypot(b2[bi].py - sv) < 3.0 + len / 2.0;
                         let (a, c) = offsets(&(a2 * cam.ray(b2[bi].px, b2[bi].py)), &pred, &mv);
                         tracked += 1;
                         if !ok { wrong += 1; }
+                        if !ok && std::env::var("DBG_WRONG").is_ok() {
+                            let near = b2.iter().map(|b| (b.px - su).hypot(b.py - sv)).fold(1e9, f64::min);
+                            eprintln!("WRONG k{k} f{i} lvl {lvl_name} len {len:.1} picked d={:.1}px tbd={} flux {:.0} | nearest blob to truth {:.1}px | exp-truth {:.3} deg",
+                                (b2[bi].px - su).hypot(b2[bi].py - sv), b2[bi].fwhm == 2.0 && b2[bi].area > 3, b2[bi].flux, near, ang(&exp, &sat) * R2D);
+                        }
                         let o = offset.unwrap();
                         offset = Some((0.6 * o.0 + 0.4 * a, 0.6 * o.1 + 0.4 * c));
+                        // engine-equivalent drift check: a locked fixed object's offset slides at the predicted rate
+                        ohist.push((i as f64 * dt, a, c));
+                        if let Some(&(_, a0, c0)) = ohist.iter().rev().find(|x| i as f64 * dt - x.0 >= 0.7) {
+                            if (a - a0).hypot(c - c0) > 2.0 * tol { offset = None; drops += 1; }
+                        }
+                        ohist.retain(|x| i as f64 * dt - x.0 <= 1.5);
                         errs.push(ang(&(a2 * cam.ray(b2[bi].px, b2[bi].py)), &sat) * R2D);
                     }
                 }
@@ -305,7 +349,7 @@ fn run_image(r: &Value, cx: &Ctx, rng: &mut Rng, which: &str) -> Option<Value> {
                 let _ = i;
             }
             seqs.push(json!({"level": lvl_name, "fps": fps, "rate": rate, "pred_err": [pa, pc], "lock_t": lock_t, "tracked": tracked, "frames_after_lock": frames_after,
-                "median_err_deg": pct(&mut errs, 0.5), "wrong_frames": wrong}));
+                "median_err_deg": pct(&mut errs, 0.5), "wrong_frames": wrong, "drift_drops": drops}));
         }
         res["seq"] = Value::Array(seqs);
     }
@@ -357,6 +401,22 @@ fn photos(cx: &Ctx) -> Value {
     Value::Array(out)
 }
 
+fn tbd_k() -> f64 { std::env::var("TBD_K").ok().and_then(|x| x.parse().ok()).unwrap_or(6.0) }
+
+/// engine-equivalent: append streak matched-filter candidates around the prediction (env NO_TBD disables)
+fn with_streaks(mut b: Vec<Blob>, img: &[u8], w: usize, h: usize, cam: &Cam, att: &M3, pred: &V3, mv: &V3, radius_deg: f64, streak_deg: f64) -> Vec<Blob> {
+    if std::env::var("NO_TBD").is_ok() { return b; }
+    let at = att.transpose();
+    let (Some((pu, pv)), Some((qu, qv))) = (cam.project(&(at * pred)), cam.project(&(at * (pred + mv * 1e-3).normalize()))) else { return b };
+    let (dx, dy) = (qu - pu, qv - pv);
+    let dn = dx.hypot(dy);
+    if dn < 1e-9 { return b; }
+    let scale = cam.pixel_scale_deg();
+    let extra = lockon_core::finder::streak_candidates(img, w, h, w, (pu, pv), radius_deg / scale, (dx / dn, dy / dn), streak_deg / scale, &b, tbd_k());
+    b.extend(extra);
+    b
+}
+
 fn summarize(out: &Value) {
     let imgs = out["images"].as_array().cloned().unwrap_or_default();
     let mut tab: std::collections::BTreeMap<String, [usize; 5]> = Default::default();
@@ -391,6 +451,22 @@ fn summarize(out: &Value) {
         let (t, f) = s.iter().fold((0, 0), |a, x| (a.0 + x["tracked"].as_u64().unwrap_or(0), a.1 + x["frames_after_lock"].as_u64().unwrap_or(0)));
         println!("   SEQ {lv:<10} n {:>3} locked {:>3}  tracked after lock {}/{}  wrong {}", s.len(), l, t, f, s.iter().map(|x| x["wrong_frames"].as_u64().unwrap_or(0)).sum::<u64>());
     }
+    for (name, lo, hi) in [("phone-like 0.03-0.06 deg/px", 0.03, 0.06), ("finer than 0.03 deg/px", 0.0, 0.03), ("coarser than 0.06 deg/px", 0.06, 9.0)] {
+        let ims: Vec<&Value> = imgs.iter().filter(|im| { let sc = im["scale_deg_px"].as_f64().unwrap_or(0.0); sc >= lo && sc < hi }).collect();
+        let ss: Vec<Value> = ims.iter().flat_map(|im| im["seq"].as_array().cloned().unwrap_or_default()).collect();
+        let nn: Vec<Value> = ims.iter().flat_map(|im| im["null"].as_array().cloned().unwrap_or_default()).collect();
+        let l = ss.iter().filter(|x| !x["lock_t"].is_null()).count();
+        let fl = nn.iter().filter(|n| n["false_lock_gated"] == true).count();
+        let mut parts = Vec::new();
+        for fps in [4.0, 8.0, 15.0] {
+            let sf: Vec<&Value> = ss.iter().filter(|x| x["fps"].as_f64() == Some(fps)).collect();
+            let mut t: Vec<f64> = sf.iter().filter_map(|x| x["lock_t"].as_f64()).collect();
+            parts.push(format!("{fps}fps {}/{} ttl med {:.2}s", t.len(), sf.len(), pct(&mut t, 0.5)));
+        }
+        println!("  [{name}] images {}  SEQ locked {}/{} ({:.1}%)  {}  NULL false locks {}/{}", ims.len(), l, ss.len(), 100.0 * l as f64 / ss.len().max(1) as f64, parts.join(", "), fl, nn.len());
+    }
+    let nfl = nulls.len() as f64;
+    println!("NULL 95% upper bound on false-lock rate: {:.3}% (n {})", if fg == 0 { 300.0 / nfl.max(1.0) } else { 100.0 * (fg as f64 + 1.96 * (fg as f64).sqrt() + 2.0) / nfl.max(1.0) }, nulls.len());
     println!("SEQ true-satellite sequences {}  locked {} ({:.1}%)  time-to-lock median {:.2}s p90 {:.2}s  tracked {}/{} frames after lock ({:.1}%)  median err {:.4} deg  wrong-blob frames {}",
         seqs.len(), locked.len(), 100.0 * locked.len() as f64 / seqs.len().max(1) as f64, pct(&mut lt.clone(), 0.5), pct(&mut lt, 0.9), tr, fa, 100.0 * tr as f64 / fa.max(1) as f64, pct(&mut me, 0.5), wrong);
 }
