@@ -20,9 +20,24 @@ pub fn gmst(jd: f64) -> f64 {
     g
 }
 
-/// Rotation taking (pseudo-)inertial TEME/true-of-date vectors into Earth-fixed.
+/// UT1 - UTC (s). Earth rotation is driven by UT1, not UTC; ignoring it shifts every satellite by
+/// ~|DUT1| x 465 m/s (about 40 m, i.e. 10-30 arcsec at short range). Default is the IERS Bulletin A
+/// value for Dec 2026 (+0.089 s, as carried by Skyfield's IERS table); apps should refresh it.
+static DUT1_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x3FB6_C8B4_3958_1062); // 0.089
+
+pub fn dut1() -> f64 {
+    f64::from_bits(DUT1_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub fn set_dut1(seconds: f64) {
+    if seconds.is_finite() && seconds.abs() < 1.0 {
+        DUT1_BITS.store(seconds.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Rotation taking (pseudo-)inertial TEME/true-of-date vectors into Earth-fixed (GMST of UT1).
 pub fn r_ecef_inertial(jd: f64) -> M3 {
-    let g = gmst(jd);
+    let g = gmst(jd + dut1() / 86400.0);
     let (s, c) = g.sin_cos();
     M3::new(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0)
 }
@@ -116,4 +131,51 @@ pub fn sun_el(obs: &Observer, unix: f64) -> f64 {
     let jd = jd_from_unix(unix);
     let s = obs.r_enu_ecef() * r_ecef_inertial(jd) * sun_inertial_km(jd);
     az_el(&s).1
+}
+
+/// Nutation in longitude and obliquity (rad), IAU 1980 dominant four terms (~0.5 arcsec), plus mean obliquity.
+pub fn nutation(jd: f64) -> (f64, f64, f64) {
+    let t = (jd - 2451545.0) / 36525.0;
+    let om = (125.04452 - 1934.136261 * t) * D2R;
+    let l = (280.4665 + 36000.7698 * t) * D2R;
+    let lp = (218.3165 + 481267.8813 * t) * D2R;
+    let as2r = D2R / 3600.0;
+    let dpsi = (-17.20 * om.sin() - 1.32 * (2.0 * l).sin() - 0.23 * (2.0 * lp).sin() + 0.21 * (2.0 * om).sin()) * as2r;
+    let deps = (9.20 * om.cos() + 0.57 * (2.0 * l).cos() + 0.10 * (2.0 * lp).cos() - 0.09 * (2.0 * om).cos()) * as2r;
+    let eps0 = (23.439291 - 0.0130042 * t) * D2R;
+    (dpsi, deps, eps0)
+}
+
+/// J2000 (mean equator/equinox) -> Earth-fixed: R3(GAST of UT1) * N * P. Use this for stars; satellites
+/// (TEME) keep using `r_ecef_inertial` (GMST), which is the SGP4 convention.
+pub fn r_ecef_j2000(jd: f64) -> M3 {
+    let (dpsi, deps, eps0) = nutation(jd);
+    let r1 = |a: f64| {
+        let (s, c) = a.sin_cos();
+        M3::new(1.0, 0.0, 0.0, 0.0, c, s, 0.0, -s, c)
+    };
+    let r3 = |a: f64| {
+        let (s, c) = a.sin_cos();
+        M3::new(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0)
+    };
+    let n = r1(-(eps0 + deps)) * r3(-dpsi) * r1(eps0);
+    let gast = gmst(jd + dut1() / 86400.0) + dpsi * (eps0 + deps).cos();
+    r3(gast) * n * precession(jd)
+}
+
+/// Earth's barycentric-ish velocity (km/s) from the Sun ephemeris, used for annual aberration.
+pub fn earth_velocity_kms(jd: f64) -> V3 {
+    let h = 1.0 / 24.0;
+    -(sun_inertial_km(jd + h) - sun_inertial_km(jd - h)) / (2.0 * h * 86400.0)
+}
+
+/// Annual aberration of a unit direction (first order, ~20 arcsec). `vel` from `earth_velocity_kms`.
+pub fn aberrate(v: &V3, vel: &V3) -> V3 {
+    (v + vel / 299_792.458).normalize()
+}
+
+/// Apparent ENU direction of a J2000 unit vector: aberration, precession, nutation, sidereal time (UT1).
+pub fn star_enu(obs: &Observer, jd: f64, v_j2000: &V3) -> V3 {
+    let vel = earth_velocity_kms(jd);
+    obs.r_enu_ecef() * r_ecef_j2000(jd) * aberrate(v_j2000, &vel)
 }

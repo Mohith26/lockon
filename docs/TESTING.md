@@ -27,3 +27,47 @@ These are simulation results with an idealized camera model; real-sky numbers wi
 Not verified: anything on the phone (CoreMotion conventions, sensor orientation/screen overlay mapping, exposure limits of
 the 1920x1440 format, frame timestamp convention, real star detection through the iPhone ISP), the 5x telephoto in the
 field, and REASON-1 brightness.
+
+## Orbit and passes (independent reference: Skyfield 1.55 + JPL DE421)
+
+Run: `cd core && cargo +nightly-2026-07-05 run --release --bin eval_orbit && cd ../eval/orbit && python compare.py`
+(`eval_orbit` dumps Lock-On's outputs; `compare.py` recomputes everything with Skyfield's own SGP4, TEME->ITRS,
+`find_events`, `is_sunlit` and DE421 Sun, then writes `eval/orbit/results.json`.)
+
+Sample: 558 satellites stratified over all 24 CelesTrak groups (200 Starlink, up to 30 per other group, plus ISS 25544,
+Tianhe 48274, HST 20580, Reason-1 100903 and every object with e > 0.05); 3 sites (Durham NC, Sydney, Tromso 69.65 N);
+look angles at random times within +/-3 days of each element epoch; passes over 24 h from 2026-12-18 00:00 UTC.
+
+| Component | Bar | Measured (Dec 17 2026) | |
+|---|---|---|---|
+| Look angle | p99 < 5" | p99 0.036", max 0.14" (6,696 looks) | pass |
+| Range | < 100 m | p99 0.42 m, max 0.54 m | pass |
+| Pass search, max el >= 10 deg | no misses | 0 missed / 7,412 (all-passes path), 0 / 4,478 (dark-window path), 0 extra | pass |
+| Pass search, any pass | info | 2 missed / 10,610, both 0.0 deg grazers lasting 7-11 s | n/a |
+| Rise / set time | < 2 s | p99 0.34 s / 0.34 s, max 0.58 s | pass |
+| Culmination time | < 1 s | p99 0.12 s, max 0.26 s | pass |
+| Max elevation | < 0.05 deg | p99 0.0007 deg, max 0.034 deg | pass |
+| Sunlit flag | agree outside +/-5 s of transitions | 0 / 6,677 disagree (19 excluded near transitions) | pass |
+| Visible flag (sunlit, sun < -6, el >= 10) | same | 0 / 7,412 disagree; 3 boundary cases with < 5 s windows | pass |
+| Sun direction | < 0.01 deg | max 0.0085 deg (40 dates, +/-400 d) | pass |
+| Sun elevation (at observer) | info | max 0.0055 deg vs DE421 apparent | |
+| GMST (UT1) | info | max 0.92" | |
+| Star apparent alt/az (no refraction) | < 10" above 10 deg | p99 0.98", max 1.12" (312 star/site/time samples) | pass |
+| Refraction delta vs Skyfield (10 C, 1010 mbar) | info | p99 3.8" (different formulas) | |
+| Robustness | no panic, clean error | stale (-400 d .. +10 y) and decaying elements, empty/invalid/garbage JSON: no panics, errors returned | pass |
+| Full-catalog pass search, 12,891 sats, 12 h | < 2 s (Mac) | visible-only 73-246 ms, all passes 221-274 ms (3 sites) | pass |
+
+These are Mac (M-series) timings. iPhone timings have not been measured.
+
+Bugs found and fixed by this suite:
+1. **Wrong SGP4 gravity model**: `sgp4::Constants::from_elements` uses WGS84, but NORAD element sets are fit with WGS72.
+   Positions were 12-111 m off; look-angle p99 8.8" (max 31-43") at short range. Now WGS72: p99 0.036".
+2. **Culmination not refined**: the max-elevation scan used a 5 s step with no refinement. Culmination time was up to 2.6 s
+   off and max elevation up to 2.5 deg off on overhead passes. Now golden-section to 0.02 s.
+3. **UT1 ignored**: Earth rotation used UTC; added DUT1 (default +0.089 s, Dec 2026, settable via `astro::set_dut1`).
+4. **Star frame**: mean-of-date + GMST with no nutation or aberration was 28" from apparent. Added IAU-1980 nutation
+   (4 terms), GAST and annual aberration (`astro::r_ecef_j2000`, `astro::star_enu`, used by `Catalog::enu_vectors`).
+5. **Short visibility windows skipped**: the 10 s visibility sampler missed windows of 1-14 s (23 / 7,412 passes). It now
+   rescans at 1 s wherever a condition flips between samples.
+
+Not covered: brightness. The category magnitudes are rough guesses and were not checked against observed magnitudes.
