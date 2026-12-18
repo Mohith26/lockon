@@ -53,6 +53,25 @@ final class CoreBridge: @unchecked Sendable {
     }
 
     @discardableResult
+    /// Load a CelesTrak payload, tagging every object with `group`. Returns total satellites loaded (-1 on error).
+    func loadGPGroup(_ json: String, group: String) -> Int {
+        guard let core else { return -1 }
+        return Int(json.withCString { j in group.withCString { g in lo_load_gp_json_group(core, j, g) } })
+    }
+
+    func groups() -> [GroupCount] {
+        guard let core else { return [] }
+        return JSON.decode([GroupCount].self, take(lo_groups_json(core))) ?? []
+    }
+
+    /// filter: {"groups":[..],"norads":[..],"visible_only":bool,"max_results":n}
+    func passesFiltered(start: Double, hours: Double, minEl: Double, filter: [String: Any]) -> PassesResult? {
+        guard let core else { return nil }
+        let data = (try? JSONSerialization.data(withJSONObject: filter)) ?? Data("{}".utf8)
+        let f = String(data: data, encoding: .utf8) ?? "{}"
+        return JSON.decode(PassesResult.self, f.withCString { take(lo_passes_filtered_json(core, start, hours, minEl, $0)) })
+    }
+
     func setTarget(_ norad: Int) -> Bool {
         guard let core else { return false }
         return lo_set_target(core, Int32(norad)) == 0

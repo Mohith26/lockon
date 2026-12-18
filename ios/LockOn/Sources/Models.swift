@@ -27,6 +27,7 @@ struct Pass: Codable, Identifiable, Hashable {
     var vis_start_unix: Double?
     var vis_end_unix: Double?
     var est_mag: Double?
+    var groups: [String]?
 
     var id: String { "\(norad ?? 0)-\(Int(rise_unix ?? 0))" }
     var duration: Double { max(0, (set_unix ?? 0) - (rise_unix ?? 0)) }
@@ -36,12 +37,21 @@ struct PassesResult: Codable {
     var observer: Observer?
     var passes: [Pass]?
     var error: String?
+    var total: Int?
+    var n_satellites: Int?
+    var compute_ms: Double?
+}
+
+struct GroupCount: Codable, Hashable {
+    var group: String?
+    var count: Int?
 }
 
 struct SatInfo: Codable, Identifiable, Hashable {
     var norad: Int?
     var name: String?
     var epoch: String?
+    var groups: [String]?
     var id: Int { norad ?? 0 }
 }
 

@@ -9,6 +9,38 @@ struct TrackTarget: Identifiable, Hashable {
 
 let reason1Norad = 100903
 
+/// Pass-list filters (CelesTrak groups behind each chip).
+enum PassFilter: String, CaseIterable, Identifiable {
+    case bright, starlink, oneweb, weather, science, amateur, military, recent, everything
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .bright: return "Bright"
+        case .starlink: return "Starlink"
+        case .oneweb: return "OneWeb"
+        case .weather: return "Weather"
+        case .science: return "Science"
+        case .amateur: return "Amateur/CubeSat"
+        case .military: return "Military"
+        case .recent: return "Recent launches"
+        case .everything: return "Everything"
+        }
+    }
+    var groups: [String] {
+        switch self {
+        case .bright: return ["visual", "stations", "reason", "hubble", "spacemobile"]
+        case .starlink: return ["starlink"]
+        case .oneweb: return ["oneweb"]
+        case .weather: return ["weather", "sarsat"]
+        case .science: return ["science", "geodetic", "engineering", "resource", "planet", "spire", "dmc"]
+        case .amateur: return ["amateur", "cubesat", "education"]
+        case .military: return ["military", "radar"]
+        case .recent: return ["last-30-days"]
+        case .everything: return []
+        }
+    }
+}
+
 struct PassesView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var location: LocationStore
@@ -25,13 +57,35 @@ struct PassesView: View {
     @State private var showHelp = false
     @State private var now = Date()
     @State private var computedAt = Date.distantPast
+    @AppStorage("passFilter") private var filterRaw = PassFilter.bright.rawValue
+    @State private var passTotal = 0
+    @State private var computeMs: Double?
+    @State private var nSats = 0
+    @State private var recomputeID = 0
+    private var filter: PassFilter { PassFilter(rawValue: filterRaw) ?? .bright }
 
     private let tick = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
     var theme: Theme { Theme(red: settings.redMode) }
 
     var shownPasses: [Pass] {
-        let future = passes.filter { ($0.set_unix ?? 0) > now.timeIntervalSince1970 }
-        return settings.showAllPasses ? future : future.filter { $0.visible == true }
+        passes.filter { ($0.set_unix ?? 0) > now.timeIntervalSince1970 }
+    }
+
+    private var chips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(PassFilter.allCases) { f in
+                    Button { filterRaw = f.rawValue; recompute() } label: {
+                        Text(f.label).font(.caption.bold())
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(f == filter ? theme.accent.opacity(0.35) : Color.white.opacity(0.08))
+                            .foregroundStyle(f == filter ? theme.accent : theme.text)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     var body: some View {
@@ -63,6 +117,13 @@ struct PassesView: View {
                 .listRowBackground(Color.white.opacity(0.04))
 
                 Section {
+                    chips
+                    if loading {
+                        HStack { ProgressView(); Text("Predicting passes for \(filter == .everything ? gp.satCount : nSats) satellites…").font(.caption).foregroundStyle(theme.dim) }
+                    } else if passTotal > 0 {
+                        Text("\(passTotal) passes from \(nSats) satellites" + (passTotal > passes.count ? " (first \(passes.count) shown)" : "") + (computeMs.map { String(format: " · %.0f ms", $0) } ?? ""))
+                            .font(.caption2).foregroundStyle(theme.dim)
+                    }
                     if loading && passes.isEmpty {
                         HStack { ProgressView(); Text("Predicting passes…").foregroundStyle(theme.dim) }
                     } else if shownPasses.isEmpty {
@@ -102,7 +163,7 @@ struct PassesView: View {
             }
             .refreshable { await gp.refresh(force: false); recompute() }
             .sheet(isPresented: $showSearch) {
-                SatelliteSearchView { t in showSearch = false; tracking = t }
+                SatelliteSearchView { t in showSearch = false; tracking = t }.withStores(settings, location, gp)
             }
             .sheet(isPresented: $showSettings) { SettingsView().withStores(settings, location, gp) }
             .sheet(isPresented: $showSessions) { SessionsView() }
@@ -113,10 +174,11 @@ struct PassesView: View {
         }
         .onAppear { recompute() }
         .onChange(of: gp.generation) { _, _ in recompute() }
+        .onChange(of: settings.showAllPasses) { _, _ in recompute() }
         .onChange(of: location.lat) { _, _ in recompute() }
         .onReceive(tick) { d in
             now = d
-            if d.timeIntervalSince(computedAt) > 600 { recompute() }
+            if d.timeIntervalSince(computedAt) > 600 && tracking == nil { recompute() }
             updateSun()
         }
     }
@@ -130,7 +192,7 @@ struct PassesView: View {
             HStack {
                 Image(systemName: "globe").font(.caption)
                 Text("\(gp.satCount) satellites · \(gp.ageText) · \(gp.status)").font(.caption)
-                if gp.refreshing { ProgressView().scaleEffect(0.6) }
+                if gp.refreshing { ProgressView().scaleEffect(0.6); Text(gp.refreshProgress).font(.caption2) }
             }
             HStack {
                 Image(systemName: "sun.max").font(.caption)
@@ -157,7 +219,7 @@ struct PassesView: View {
                         Text(p.visible == true ? "Sunlit against a dark sky: try to see it" : "Not sunlit in a dark sky: position only")
                             .font(.caption2).foregroundStyle(p.visible == true ? .green : theme.dim)
                     } else {
-                        Text(CoreBridge.shared.satellites().contains { $0.norad == reason1Norad } ? "No pass above 0° in the next 48 h" : "Not in the orbit data yet (refresh)")
+                        Text(gp.knownNorads.contains(reason1Norad) ? "No pass above 0° in the next 48 h" : "Not in the orbit data yet (refresh)")
                             .font(.caption).foregroundStyle(theme.dim)
                     }
                 }
@@ -174,15 +236,26 @@ struct PassesView: View {
     }
 
     private func recompute() {
+        // Never compute while tracking: the core is shared and the camera loop needs it.
+        guard tracking == nil else { return }
         computedAt = Date()
         loading = true
+        recomputeID += 1
+        let myID = recomputeID
         let start = Date().timeIntervalSince1970 - 600
+        var f: [String: Any] = ["visible_only": !settings.showAllPasses, "max_results": 300]
+        if !filter.groups.isEmpty { f["groups"] = filter.groups }
+        let filterDict = f
         Task.detached(priority: .userInitiated) {
-            let all = CoreBridge.shared.passes(start: start, hours: 12, minEl: 10)?.passes ?? []
-            let r1 = CoreBridge.shared.passes(start: start, hours: 48, minEl: 0, norad: reason1Norad)?.passes ?? []
+            let res = CoreBridge.shared.passesFiltered(start: start, hours: 12, minEl: 10, filter: filterDict)
+            let r1 = CoreBridge.shared.passesFiltered(start: start, hours: 48, minEl: 0, filter: ["norads": [reason1Norad]])?.passes ?? []
             let nowT = Date().timeIntervalSince1970
             await MainActor.run {
-                passes = all.sorted { ($0.rise_unix ?? 0) < ($1.rise_unix ?? 0) }
+                guard myID == recomputeID else { return }   // a newer request superseded this one
+                passes = (res?.passes ?? []).sorted { ($0.rise_unix ?? 0) < ($1.rise_unix ?? 0) }
+                passTotal = res?.total ?? passes.count
+                nSats = res?.n_satellites ?? 0
+                computeMs = res?.compute_ms
                 reasonPass = r1.first { ($0.set_unix ?? 0) > nowT }
                 loading = false
                 updateSun()
@@ -221,25 +294,68 @@ struct PassRow: View {
 
 struct SatelliteSearchView: View {
     var onPick: (TrackTarget) -> Void
+    @EnvironmentObject var gp: GPStore
     @State private var q = ""
-    @State private var sats: [SatInfo] = []
+    @State private var lookingUp = false
+    @State private var lookupError: String?
     @Environment(\.dismiss) private var dismiss
+
+    private var results: [SatInfo] {
+        let t = q.trimmingCharacters(in: .whitespaces)
+        if t.isEmpty {
+            // default view: the bright, well-known objects
+            return gp.allSats.filter { ($0.groups ?? []).contains { ["stations", "reason", "hubble", "spacemobile"].contains($0) } }
+        }
+        return Array(gp.allSats.lazy.filter { ($0.name ?? "").localizedCaseInsensitiveContains(t) || "\($0.norad ?? 0)" == t || "\($0.norad ?? 0)".hasPrefix(t) }.prefix(300))
+    }
+
+    private var numericQuery: Int? {
+        let t = q.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty, t.allSatisfy(\.isNumber) else { return nil }
+        return Int(t)
+    }
 
     var body: some View {
         NavigationStack {
-            List(sats.filter { q.isEmpty || ($0.name ?? "").localizedCaseInsensitiveContains(q) || "\($0.norad ?? 0)".contains(q) }) { s in
-                Button { onPick(TrackTarget(norad: s.norad ?? 0, name: s.name ?? "?")) } label: {
-                    HStack {
-                        Text(s.name ?? "?")
-                        Spacer()
-                        Text("\(s.norad ?? 0)").font(.caption.monospaced()).foregroundStyle(.secondary)
+            List {
+                if let id = numericQuery, !gp.knownNorads.contains(id) {
+                    Section {
+                        Button {
+                            lookingUp = true; lookupError = nil
+                            Task {
+                                let name = await gp.lookup(norad: id)
+                                lookingUp = false
+                                if let name { onPick(TrackTarget(norad: id, name: name)) }
+                                else { lookupError = "NORAD \(id) not found on CelesTrak (or offline)." }
+                            }
+                        } label: {
+                            HStack {
+                                Image(systemName: "icloud.and.arrow.down")
+                                Text("Look up NORAD \(id) on CelesTrak")
+                                if lookingUp { Spacer(); ProgressView() }
+                            }
+                        }
+                        if let e = lookupError { Text(e).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+                Section(q.isEmpty ? "Stations & highlights · \(gp.allSats.count) loaded" : "Matches") {
+                    ForEach(results) { s in
+                        Button { onPick(TrackTarget(norad: s.norad ?? 0, name: s.name ?? "?")) } label: {
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(s.name ?? "?")
+                                    if let g = s.groups, !g.isEmpty { Text(g.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary) }
+                                }
+                                Spacer()
+                                Text("\(s.norad ?? 0)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
             }
             .searchable(text: $q, prompt: "Name or NORAD id")
             .navigationTitle("Satellites")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
-            .onAppear { sats = CoreBridge.shared.satellites().sorted { ($0.name ?? "") < ($1.name ?? "") } }
         }
     }
 }

@@ -69,7 +69,7 @@ final class TrackingModel: ObservableObject {
         }
         if settings.record {
             recorder.start(targetNorad: target.norad, targetName: target.name, lens: settings.lens,
-                           lat: location.lat, lon: location.lon, alt: location.altM, gpJSON: gp.mergedJSON)
+                           lat: location.lat, lon: location.lon, alt: location.altM, gpJSON: gp.sessionJSON(norad: target.norad))
         }
         camera.start(lens: settings.lens, exposure: settings.exposure, iso: settings.iso, focus: settings.focus)
         UIApplication.shared.isIdleTimerDisabled = true
@@ -81,7 +81,7 @@ final class TrackingModel: ObservableObject {
     func setRecording(_ on: Bool, settings: AppSettings, location: LocationStore, gp: GPStore) {
         if on && !recorder.isRecording {
             recorder.start(targetNorad: target.norad, targetName: target.name, lens: settings.lens,
-                           lat: location.lat, lon: location.lon, alt: location.altM, gpJSON: gp.mergedJSON)
+                           lat: location.lat, lon: location.lon, alt: location.altM, gpJSON: gp.sessionJSON(norad: target.norad))
         } else if !on && recorder.isRecording {
             recorder.stop()
         }
