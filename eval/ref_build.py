@@ -16,7 +16,8 @@ from PIL import Image
 import tetra3, astrometry
 from astropy.wcs import WCS
 
-ROOT = '/Users/mohithgajjela/lockon/eval'
+import os
+ROOT = os.environ.get('LOCKON_EVAL', '/Users/mohithgajjela/lockon/eval')
 i = sys.argv[1]
 img = Image.open(f'{ROOT}/raw/{i}.jpg').convert('L')
 if max(img.size) > 1600:
@@ -76,7 +77,7 @@ if best is not None:
                 'logodds': float(best.logodds), 'index': best.index_path.name, 'stars': stars,
                 'n_validated': len(res), 'median_resid_px': float(np.median(res)) if res else None,
                 'wcs_header': {k: (v if not isinstance(v, np.generic) else v.item()) for k, v in best.wcs_fields.items()} if isinstance(best.wcs_fields, dict) else None})
-    out['accepted'] = len(res) >= 8 and np.median(res) <= 2.0
+    out['accepted'] = bool(len(res) >= 8 and np.median(res) <= 2.0)
 
 # cross-check with tetra3 (independent algorithm + catalog)
 t3 = tetra3.Tetra3(load_database=f'{ROOT}/tetra3_wide')
